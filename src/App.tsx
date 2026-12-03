@@ -1,0 +1,687 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import { MotionConfig } from 'motion/react';
+import { auth } from './firebase';
+import {
+  cancelCloudDeletion,
+  disconnectOtherCloudDevices,
+  ensureUserCloudWorkspace,
+  finalizeExpiredCloudDeletion,
+  getDeviceBoundAccounts,
+  refreshBigEmailVerification,
+  removeAccountFromThisDeviceOnly,
+  resendBigEmailVerification,
+  revokeCloudDevice,
+  saveCloudProfile,
+  scheduleCloudDeletion,
+  subscribeToCloudAccount,
+  updateCloudProductStatus,
+} from './services/firebaseAccountSync';
+import { parseBigAuthUrlParams } from './services/bigEcosystemService';
+
+import { Header, ThemePreference } from './components/Header';
+import { BigHorizontalWordmark } from './components/BigIllustrations';
+import { ControlCenterDashboard, ActiveTileMorph } from './components/ControlCenterDashboard';
+import { BigAuthorizeScreen } from './components/BigAuthorizeScreen';
+import { AdminConnectDashboard } from './components/AdminConnectDashboard';
+import { BigUnauthenticatedWelcome } from './components/BigUnauthenticatedWelcome';
+import { DeletionBanner } from './components/DeletionBanner';
+
+// Modali con effetto morphing e blur
+import { BigAuthModal, BigAuthModalMode } from './components/modals/BigAuthModal';
+import { EditProfileModal } from './components/modals/EditProfileModal';
+import { ManageProductModal } from './components/modals/ManageProductModal';
+import { ChangePasswordModal } from './components/modals/ChangePasswordModal';
+import { ManagePasskeysModal } from './components/modals/ManagePasskeysModal';
+import { RecoveryQuestionsModal } from './components/modals/RecoveryQuestionsModal';
+import { RevokeSessionModal } from './components/modals/RevokeSessionModal';
+import { DeleteAccountModal } from './components/modals/DeleteAccountModal';
+import { ReauthModal } from './components/modals/ReauthModal';
+import {
+  SecurityOverviewModal,
+  DevicesModal,
+  EmailVerifiedModal,
+  ProductDataModal,
+} from './components/modals/ControlCenterSheets';
+
+import {
+  BigConnectAuthRequest,
+  UserProfile,
+  ProductGrant,
+  DeviceSession,
+  PasskeyCredential,
+  SecurityQuestion,
+  DeletionSchedule,
+  LocalDeviceAccount,
+} from './types/account';
+
+const THEME_STORAGE_KEY = 'big_theme_preference_v1';
+
+const EMPTY_USER_PROFILE: UserProfile = {
+  id: '',
+  firstName: 'Utente',
+  lastName: 'Big',
+  email: '',
+  isEmailVerified: false,
+  birthDate: '2000-01-01',
+  gender: 'Preferisco non specificare',
+  createdAt: '',
+  updatedAt: '',
+};
+
+function isInitialAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  const search = new URLSearchParams(window.location.search);
+  return search.get('admin') === '1' || window.location.hash.startsWith('#/admin');
+}
+
+export default function App() {
+  // Tema: Chiara, Scura o Segui dispositivo
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => {
+    try {
+      const saved = localStorage.getItem(THEME_STORAGE_KEY) as ThemePreference | null;
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {
+      // Ignore storage error
+    }
+    return 'system';
+  });
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const applyTheme = () => {
+      const shouldBeDark =
+        themePreference === 'dark' || (themePreference === 'system' && mediaQuery.matches);
+      document.documentElement.classList.toggle('dark', shouldBeDark);
+    };
+
+    applyTheme();
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+    } catch {
+      // Ignore storage error
+    }
+
+    mediaQuery.addEventListener('change', applyTheme);
+    return () => mediaQuery.removeEventListener('change', applyTheme);
+  }, [themePreference]);
+
+  // Stato utente Firebase autenticato su questo dispositivo
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
+  // Area admin segreta (protetta da password lato server)
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isInitialAdminRoute());
+
+  // Stato dati identità (popolato esclusivamente dall'account autenticato su Firestore)
+  const [user, setUser] = useState<UserProfile>(EMPTY_USER_PROFILE);
+  const [products, setProducts] = useState<ProductGrant[]>([]);
+  const [sessions, setSessions] = useState<DeviceSession[]>([]);
+  const [passkeys, setPasskeys] = useState<PasskeyCredential[]>([]);
+  const [questions, setQuestions] = useState<SecurityQuestion[]>([]);
+  const [deletionSchedule, setDeletionSchedule] = useState<DeletionSchedule | null>(null);
+  // Solo gli account effettivamente usati su QUESTO dispositivo (mai di altri dispositivi/utenti)
+  const [deviceAccounts, setDeviceAccounts] = useState<LocalDeviceAccount[]>(() =>
+    getDeviceBoundAccounts()
+  );
+  const [isLocked, setIsLocked] = useState<boolean>(false);
+
+  // Richiesta Big Connect esterna (?big_auth=authorize&client_id=...)
+  const [authorizeRequest, setAuthorizeRequest] = useState<BigConnectAuthRequest | null>(() =>
+    parseBigAuthUrlParams()
+  );
+
+  // Stati modali principali e fogli Control Center
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<BigAuthModalMode>('login');
+  const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
+  const [isSecuritySheetOpen, setIsSecuritySheetOpen] = useState(false);
+  const [isDevicesSheetOpen, setIsDevicesSheetOpen] = useState(false);
+  const [isEmailSheetOpen, setIsEmailSheetOpen] = useState(false);
+  const [isProductDataSheetOpen, setIsProductDataSheetOpen] = useState(false);
+  const [managedProduct, setManagedProduct] = useState<ProductGrant | null>(null);
+  const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
+  const [isManagePasskeysOpen, setIsManagePasskeysOpen] = useState(false);
+  const [isRecoveryQuestionsOpen, setIsRecoveryQuestionsOpen] = useState(false);
+  const [revokingSession, setRevokingSession] = useState<DeviceSession | null>(null);
+  const [isDisconnectAllOpen, setIsDisconnectAllOpen] = useState(false);
+  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 3600);
+  };
+
+  const openAuthModal = (mode: BigAuthModalMode) => {
+    setAuthModalMode(mode);
+    setIsAuthModalOpen(true);
+  };
+
+  const deletionExecutionRef = useRef<string | null>(null);
+
+  // Ascolto reale stato Firebase Auth & sottoscrizione isolata Firestore
+  useEffect(() => {
+    let unsubCloud: (() => void) | null = null;
+
+    const unsubAuth = onAuthStateChanged(auth, async fbUser => {
+      if (unsubCloud) {
+        unsubCloud();
+        unsubCloud = null;
+      }
+
+      setCloudUser(fbUser);
+      setAuthReady(true);
+
+      if (fbUser) {
+        const nameParts = (fbUser.displayName || '').trim().split(/\s+/);
+        setUser(prev => ({
+          ...prev,
+          id: fbUser.uid,
+          firstName: nameParts[0] || prev.firstName || 'Utente',
+          lastName: nameParts.slice(1).join(' ') || prev.lastName || 'Big',
+          email: fbUser.email || prev.email,
+          isEmailVerified: Boolean(fbUser.emailVerified),
+        }));
+
+        try {
+          await ensureUserCloudWorkspace(fbUser);
+          setDeviceAccounts(getDeviceBoundAccounts());
+
+          unsubCloud = subscribeToCloudAccount(fbUser.uid, {
+            onProfile: cloudProfile => setUser(cloudProfile),
+            onProducts: cloudProducts => setProducts(cloudProducts),
+            onDevices: cloudDevices => setSessions(cloudDevices),
+            onPasskeys: cloudPasskeys => setPasskeys(cloudPasskeys),
+            onRecoveryQuestions: cloudQuestions => setQuestions(cloudQuestions),
+            onSecurityMeta: () => {
+              // Contatori sincronizzati
+            },
+            onDeletion: schedule => setDeletionSchedule(schedule),
+          });
+        } catch (err) {
+          console.error('Errore inizializzazione profilo Firebase:', err);
+          showToast('Connessione al profilo protetto non riuscita.');
+        }
+      } else {
+        setUser(EMPTY_USER_PROFILE);
+        setProducts([]);
+        setSessions([]);
+        setPasskeys([]);
+        setQuestions([]);
+        setDeletionSchedule(null);
+        setIsLocked(false);
+        setIsEditProfileOpen(false);
+        setIsSecuritySheetOpen(false);
+        setIsDevicesSheetOpen(false);
+        setIsEmailSheetOpen(false);
+        setIsProductDataSheetOpen(false);
+        setManagedProduct(null);
+        setIsChangePasswordOpen(false);
+        setIsManagePasskeysOpen(false);
+        setIsRecoveryQuestionsOpen(false);
+        setRevokingSession(null);
+        setIsDisconnectAllOpen(false);
+        setIsDeleteModalOpen(false);
+        setDeviceAccounts(getDeviceBoundAccounts());
+      }
+    });
+
+    return () => {
+      unsubAuth();
+      if (unsubCloud) unsubCloud();
+    };
+  }, []);
+
+  // Esecuzione automatica reale alla scadenza della finestra di sicurezza di 24 ore
+  useEffect(() => {
+    if (
+      !cloudUser ||
+      !deletionSchedule ||
+      (deletionSchedule.status !== 'pending_24h' && deletionSchedule.status !== 'executed')
+    ) {
+      return;
+    }
+    const effectiveMs = new Date(deletionSchedule.effectiveAt).getTime();
+    if (!Number.isFinite(effectiveMs) && deletionSchedule.status !== 'executed') return;
+
+    const executeFinalDeletion = () => {
+      const guardKey = `${cloudUser.uid}:${deletionSchedule.effectiveAt}`;
+      if (deletionExecutionRef.current === guardKey) return;
+      deletionExecutionRef.current = guardKey;
+
+      finalizeExpiredCloudDeletion(cloudUser, user.nickname)
+        .then(result => {
+          if (result === 'requires_reauth') {
+            showToast('Finestra di 24 ore conclusa: conferma l’identità per completare l’eliminazione.');
+            setIsLocked(true);
+          } else {
+            showToast('Big Account eliminato definitivamente.');
+          }
+        })
+        .catch(() => {
+          deletionExecutionRef.current = null;
+        });
+    };
+
+    const remainingMs =
+      deletionSchedule.status === 'executed' ? 0 : effectiveMs - Date.now();
+    if (remainingMs <= 0) {
+      executeFinalDeletion();
+      return;
+    }
+
+    const timer = window.setTimeout(executeFinalDeletion, Math.min(remainingMs, 2147483647));
+    return () => window.clearTimeout(timer);
+  }, [cloudUser, deletionSchedule, user.nickname]);
+
+  const handleSignOutDevice = async () => {
+    try {
+      await signOut(auth);
+      showToast('Disconnesso da questo dispositivo');
+    } catch {
+      showToast('Errore durante la disconnessione.');
+    }
+  };
+
+  const handleSwitchAccount = () => {
+    openAuthModal('login');
+  };
+
+  const handleSaveProfile = async (updated: Partial<UserProfile>) => {
+    if (!cloudUser) {
+      throw new Error('Devi accedere al tuo Big Account per salvare le modifiche.');
+    }
+    const res = await saveCloudProfile(cloudUser.uid, updated, user.nickname);
+    if (res.emailChangeRequested) {
+      showToast(`Link di verifica inviato a ${res.emailChangeRequested}.`);
+    } else {
+      showToast('Profilo salvato nel database sicuro');
+    }
+  };
+
+  const handleRevokeProduct = async (productId: string) => {
+    if (!cloudUser) return;
+    await updateCloudProductStatus(cloudUser.uid, productId, 'revoked');
+    if (managedProduct && managedProduct.id === productId) {
+      setManagedProduct({ ...managedProduct, status: 'revoked' });
+    }
+    showToast('Accesso alla piattaforma sospeso');
+  };
+
+  const handleRestoreProduct = async (productId: string) => {
+    if (!cloudUser) return;
+    await updateCloudProductStatus(cloudUser.uid, productId, 'authorized');
+    if (managedProduct && managedProduct.id === productId) {
+      setManagedProduct({ ...managedProduct, status: 'authorized' });
+    }
+    showToast('Accesso alla piattaforma riattivato');
+  };
+
+  const handleConfirmRevokeSession = async () => {
+    if (!cloudUser || !revokingSession) return;
+    await revokeCloudDevice(cloudUser.uid, revokingSession.id);
+    showToast(`Sessione su ${revokingSession.deviceName} disconnessa`);
+    setRevokingSession(null);
+  };
+
+  const handleConfirmDisconnectAll = async () => {
+    if (!cloudUser) return;
+    await disconnectOtherCloudDevices(cloudUser.uid, sessions);
+    showToast('Disconnesso da tutti gli altri dispositivi');
+    setIsDisconnectAllOpen(false);
+  };
+
+  const handleScheduleDeletion = async () => {
+    if (!cloudUser) return;
+    await scheduleCloudDeletion(cloudUser.uid);
+    showToast('Eliminazione programmata: hai 24 ore di tempo per cambiare idea.');
+  };
+
+  const handleRemoveDeviceOnly = async () => {
+    if (!cloudUser) return;
+    await removeAccountFromThisDeviceOnly(cloudUser.uid);
+    showToast('Account e autorizzazioni rimossi da questo dispositivo.');
+  };
+
+  const handleCancelDeletion = async () => {
+    if (!cloudUser) return;
+    await cancelCloudDeletion(cloudUser.uid);
+    showToast('Eliminazione annullata. Il tuo Big Account è al sicuro.');
+  };
+
+  const handleRefreshSecurity = () => {
+    // Le sottoscrizioni in tempo reale aggiornano passkey e domande automaticamente
+  };
+
+  const exitAdminRoute = () => {
+    setIsAdminRoute(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('admin');
+      if (url.hash.startsWith('#/admin')) {
+        url.hash = '';
+      }
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+  };
+
+  // Calcolo della tile attualmente espansa verso il centro
+  const activeMorph: ActiveTileMorph = isEditProfileOpen
+    ? 'morph-profile'
+    : isSecuritySheetOpen
+    ? 'morph-security'
+    : managedProduct
+    ? `morph-product-${managedProduct.id}`
+    : isEmailSheetOpen
+    ? 'morph-email'
+    : isDevicesSheetOpen
+    ? 'morph-devices'
+    : isRecoveryQuestionsOpen
+    ? 'morph-recovery'
+    : isProductDataSheetOpen
+    ? 'morph-data'
+    : isDeleteModalOpen
+    ? 'morph-delete'
+    : null;
+
+  const exitAuthorizeMode = () => {
+    setAuthorizeRequest(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('big_auth')) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    try {
+      await resendBigEmailVerification();
+      showToast('Email di verifica inviata! Controlla la tua casella.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Impossibile inviare la verifica.');
+    }
+  };
+
+  const handleRefreshVerification = async () => {
+    if (!cloudUser) return;
+    const verified = await refreshBigEmailVerification(cloudUser.uid);
+    if (verified) {
+      showToast('Email di recupero verificata con successo!');
+    } else {
+      showToast('Verifica non ancora completata: clicca il link nella mail.');
+    }
+  };
+
+  return (
+    <MotionConfig reducedMotion="user">
+      {authorizeRequest ? (
+        <>
+          <BigAuthorizeScreen
+            request={authorizeRequest}
+            user={user}
+            uid={cloudUser?.uid}
+            isCloudAuthenticated={Boolean(cloudUser && authReady)}
+            onOpenAuth={openAuthModal}
+            onExitAuthorizeMode={exitAuthorizeMode}
+            onSwitchAccount={() => openAuthModal('login')}
+          />
+
+          <BigAuthModal
+            isOpen={isAuthModalOpen}
+            initialMode={authModalMode}
+            deviceAccounts={deviceAccounts}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={msg => showToast(msg)}
+          />
+        </>
+      ) : isAdminRoute ? (
+        <>
+          <AdminConnectDashboard
+            isCloudAuthenticated={Boolean(cloudUser && authReady)}
+            onOpenAuth={openAuthModal}
+            onExit={exitAdminRoute}
+            onTestAuthorizeFlow={app => {
+              setIsAdminRoute(false);
+              setAuthorizeRequest({
+                clientId: app.clientId,
+                redirectUri: app.redirectUri,
+                scopes: app.allowedScopes,
+                state: `test_${Date.now()}`,
+                displayMode: 'redirect',
+              });
+            }}
+            onShowFeedback={showToast}
+          />
+          <BigAuthModal
+            isOpen={isAuthModalOpen}
+            initialMode={authModalMode}
+            deviceAccounts={deviceAccounts}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={msg => showToast(msg)}
+          />
+          {toastMessage && (
+            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 big-modal-glass px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap">
+              {toastMessage}
+            </div>
+          )}
+        </>
+      ) : !authReady ? (
+        <div className="min-h-screen big-canvas flex flex-col items-center justify-center px-4">
+          <div className="inline-flex items-center gap-2.5 bg-[#E3EEFF] rounded-full px-6 py-3 shadow-[0_14px_34px_rgba(0,48,130,0.16)] border border-[#0066FF]/20 dark:border-white/75 select-none">
+            <BigHorizontalWordmark className="h-9 w-auto" />
+            <span className="text-[26px] font-medium tracking-[-0.025em] text-[#062B63] leading-none pb-0.5 whitespace-nowrap">
+              account
+            </span>
+          </div>
+          <p className="mt-4 text-xs font-medium text-slate-600 dark:text-[#A8B3C5]">
+            Verifica della sessione in corso...
+          </p>
+        </div>
+      ) : !cloudUser ? (
+        <>
+          <BigUnauthenticatedWelcome
+            deviceAccounts={deviceAccounts}
+            themePreference={themePreference}
+            onChangeTheme={setThemePreference}
+            onSecretAdminTrigger={() => setIsAdminRoute(true)}
+            onSuccess={msg => showToast(msg)}
+          />
+          {toastMessage && (
+            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 big-modal-glass px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap">
+              {toastMessage}
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="min-h-screen big-canvas flex flex-col">
+          {/* Intestazione compatta con pillola Big account e menu 4 palline 2x2 con slider tema */}
+          <Header
+            user={user}
+            accounts={deviceAccounts}
+            isCloudAuthenticated={Boolean(cloudUser && authReady)}
+            themePreference={themePreference}
+            onChangeTheme={setThemePreference}
+            onOpenAuth={openAuthModal}
+            onSignOutDevice={handleSignOutDevice}
+            onSwitchAccount={handleSwitchAccount}
+            onLockDashboard={() => setIsLocked(true)}
+            onSecretAdminTrigger={() => setIsAdminRoute(true)}
+          />
+
+          {/* Mosaico Control Center adattivo per smartphone e desktop */}
+          <main className="flex-1 w-full">
+            {deletionSchedule && (
+              <div className="max-w-md md:max-w-3xl lg:max-w-6xl mx-auto px-4 sm:px-6 pt-2 pb-3">
+                <DeletionBanner
+                  schedule={deletionSchedule}
+                  onCancelDeletion={handleCancelDeletion}
+                />
+              </div>
+            )}
+
+            <ControlCenterDashboard
+              user={user}
+              products={products}
+              sessions={sessions}
+              passkeys={passkeys}
+              questions={questions}
+              isCloudAuthenticated={Boolean(cloudUser)}
+              activeMorph={activeMorph}
+              onOpenAuth={openAuthModal}
+              onEditProfile={() => setIsEditProfileOpen(true)}
+              onOpenSecurity={() => setIsSecuritySheetOpen(true)}
+              onManageProduct={prod => setManagedProduct(prod)}
+              onOpenEmail={() => setIsEmailSheetOpen(true)}
+              onOpenDevices={() => setIsDevicesSheetOpen(true)}
+              onOpenRecovery={() => setIsRecoveryQuestionsOpen(true)}
+              onOpenProductData={() => setIsProductDataSheetOpen(true)}
+              onOpenDelete={() => setIsDeleteModalOpen(true)}
+            />
+          </main>
+
+          {/* Toast */}
+          {toastMessage && (
+            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 big-modal-glass px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap">
+              {toastMessage}
+            </div>
+          )}
+
+          {/* Modale nativo Accedi / Crea Big Account / Recupera */}
+          <BigAuthModal
+            isOpen={isAuthModalOpen}
+            initialMode={authModalMode}
+            deviceAccounts={deviceAccounts}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={msg => showToast(msg)}
+          />
+
+          {/* Popup con espansione morphing dalle tile ed effetto blur */}
+          <SecurityOverviewModal
+            isOpen={isSecuritySheetOpen}
+            passkeys={passkeys}
+            onClose={() => setIsSecuritySheetOpen(false)}
+            onOpenPassword={() => setIsChangePasswordOpen(true)}
+            onOpenPasskeys={() => setIsManagePasskeysOpen(true)}
+          />
+
+          <DevicesModal
+            isOpen={isDevicesSheetOpen}
+            sessions={sessions}
+            onClose={() => setIsDevicesSheetOpen(false)}
+            onRevokeSession={sess => setRevokingSession(sess)}
+            onDisconnectAll={() => setIsDisconnectAllOpen(true)}
+          />
+
+          <EmailVerifiedModal
+            isOpen={isEmailSheetOpen}
+            user={user}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            onResendVerification={handleResendVerification}
+            onRefreshVerification={handleRefreshVerification}
+            onClose={() => setIsEmailSheetOpen(false)}
+            onEditEmail={() => setIsEditProfileOpen(true)}
+          />
+
+          <ProductDataModal
+            isOpen={isProductDataSheetOpen}
+            products={products}
+            onClose={() => setIsProductDataSheetOpen(false)}
+            onSelectProduct={prod => setManagedProduct(prod)}
+          />
+
+          <EditProfileModal
+            user={user}
+            isOpen={isEditProfileOpen}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            onClose={() => setIsEditProfileOpen(false)}
+            onSave={handleSaveProfile}
+          />
+
+          <ManageProductModal
+            product={managedProduct}
+            isOpen={Boolean(managedProduct)}
+            onClose={() => setManagedProduct(null)}
+            onRevoke={handleRevokeProduct}
+            onRestore={handleRestoreProduct}
+          />
+
+          <ChangePasswordModal
+            isOpen={isChangePasswordOpen}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            onClose={() => setIsChangePasswordOpen(false)}
+            onSuccess={() => showToast('Password modificata con successo')}
+          />
+
+          <ManagePasskeysModal
+            passkeys={passkeys}
+            isOpen={isManagePasskeysOpen}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            uid={cloudUser?.uid}
+            userEmail={user.email}
+            userDisplayName={`${user.firstName} ${user.lastName}`}
+            onClose={() => setIsManagePasskeysOpen(false)}
+            onRefresh={handleRefreshSecurity}
+          />
+
+          <RecoveryQuestionsModal
+            questions={questions}
+            isOpen={isRecoveryQuestionsOpen}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            uid={cloudUser?.uid}
+            onClose={() => setIsRecoveryQuestionsOpen(false)}
+            onRefresh={handleRefreshSecurity}
+          />
+
+          <RevokeSessionModal
+            session={revokingSession}
+            isOpen={Boolean(revokingSession)}
+            onClose={() => setRevokingSession(null)}
+            onConfirm={handleConfirmRevokeSession}
+          />
+
+          <RevokeSessionModal
+            session={null}
+            isAllSessions={true}
+            isOpen={isDisconnectAllOpen}
+            onClose={() => setIsDisconnectAllOpen(false)}
+            onConfirm={handleConfirmDisconnectAll}
+          />
+
+          <DeleteAccountModal
+            isOpen={isDeleteModalOpen}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            uid={cloudUser?.uid}
+            passkeys={passkeys}
+            onClose={() => setIsDeleteModalOpen(false)}
+            onRemoveDeviceOnly={handleRemoveDeviceOnly}
+            onScheduled={handleScheduleDeletion}
+          />
+
+          <ReauthModal
+            user={user}
+            passkeys={passkeys}
+            isCloudAuthenticated={Boolean(cloudUser)}
+            uid={cloudUser?.uid}
+            isOpen={isLocked}
+            onSuccess={() => {
+              setIsLocked(false);
+              if (deletionSchedule && (deletionSchedule.status === 'executed' || new Date(deletionSchedule.effectiveAt).getTime() <= Date.now()) && cloudUser) {
+                finalizeExpiredCloudDeletion(cloudUser, user.nickname)
+                  .then(() => showToast('Eliminazione definitiva completata.'))
+                  .catch(() => undefined);
+                return;
+              }
+              showToast(`Bentornato, ${user.firstName}!`);
+            }}
+            onSwitchAccountRequest={() => openAuthModal('login')}
+          />
+        </div>
+      )}
+    </MotionConfig>
+  );
+}

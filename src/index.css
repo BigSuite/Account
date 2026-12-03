@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html,
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    overflow-x: hidden;
+  }
+
+  html {
+    background-color: #eef3fa;
+    color: #141923;
+  }
+
+  html.dark {
+    background-color: #10141d;
+    color: #ffffff;
+  }
+}
+
+:root {
+  --color-big-blue: #0066ff;
+  --color-navy-account: #062b63;
+  --color-big-soft: #e3eeff;
+  --color-graphite: #141923;
+  --color-danger-red: #e5484d;
+}
+
+/* Sfondo dinamico chiaro / scuro con sfumatura blu tenue in alto a destra */
+.big-canvas {
+  background-color: #eef3fb;
+  background-image:
+    radial-gradient(ellipse 85% 55% at 88% 8%, rgba(0, 102, 255, 0.16) 0%, rgba(125, 178, 255, 0.14) 45%, transparent 78%),
+    radial-gradient(ellipse 65% 45% at 12% 6%, rgba(186, 214, 255, 0.35) 0%, transparent 72%),
+    linear-gradient(180deg, #f5f8fd 0%, #eaf0f9 60%, #e4ecf7 100%);
+  color: #141923;
+  transition: background-color 280ms ease, color 220ms ease;
+}
+
+.dark .big-canvas {
+  background-color: #10141d;
+  background-image:
+    radial-gradient(ellipse 85% 55% at 88% 8%, rgba(36, 76, 146, 0.44) 0%, rgba(22, 43, 84, 0.18) 45%, transparent 78%),
+    radial-gradient(ellipse 65% 45% at 15% 4%, rgba(28, 52, 98, 0.24) 0%, transparent 70%),
+    linear-gradient(180deg, #121722 0%, #10131b 55%, #0c0f16 100%);
+  color: #ffffff;
+}
+
+/* Tile semi-trasparenti con effetto blur che si schiariscono e scuriscono con il tema */
+.big-tile-glass {
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(15, 23, 42, 0.085);
+  box-shadow: 0 10px 28px rgba(15, 35, 70, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.dark .big-tile-glass {
+  background: rgba(45, 52, 66, 0.56);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+}
+
+/* Tile Profilo azzurro molto chiaro semitrasparente */
+.big-tile-profile-glass {
+  background: rgba(217, 232, 255, 0.72);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(0, 102, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 56, 140, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.75);
+}
+
+.dark .big-tile-profile-glass {
+  background: rgba(226, 237, 255, 0.88);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+}
+
+/* Popup / Modali semitrasparenti con blur */
+.big-modal-glass {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  color: #141923;
+  box-shadow: 0 24px 64px rgba(15, 35, 70, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.dark .big-modal-glass {
+  background: rgba(27, 33, 45, 0.76);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}

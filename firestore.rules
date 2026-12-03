@@ -1,0 +1,466 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Primitive Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidNicknameKey(nickKey) {
+      return nickKey is string && nickKey.size() >= 1 && nickKey.size() <= 40 && !nickKey.matches('.*\\s.*');
+    }
+
+    function isValidHttpUrl(urlStr, maxLen) {
+      return urlStr is string &&
+        urlStr.size() >= 8 &&
+        urlStr.size() <= maxLen &&
+        urlStr.matches('^https?://.+');
+    }
+
+    function isValidRedirectOrAppUri(uriStr, maxLen) {
+      return uriStr is string &&
+        uriStr.size() >= 5 &&
+        uriStr.size() <= maxLen &&
+        uriStr.matches('^[a-z][a-z0-9+.\\-]{1,31}://[^\\s]+$') &&
+        !uriStr.matches('^(javascript|data|vbscript|file|blob|about|intent|filesystem):.*') &&
+        (
+          !uriStr.matches('^http://.*') ||
+          uriStr.matches('^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/.*)?$')
+        );
+    }
+
+    function isValidLogoUrl(logoStr) {
+      return logoStr is string &&
+        logoStr.size() <= 65536 &&
+        (
+          logoStr.matches('^https://.+') ||
+          logoStr.matches('^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/.*)?$') ||
+          logoStr.matches('^data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function userRootExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function adminConfigExists() {
+      return exists(/databases/$(database)/documents/system/admin_config);
+    }
+
+    function isBigAdmin() {
+      return isSignedIn() &&
+        adminConfigExists() &&
+        get(/databases/$(database)/documents/system/admin_config).data.adminUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserRoot(data, userId) {
+      return data.keys().hasAll(['uid', 'deletionStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'deletionStatus', 'deletionScheduledAt', 'createdAt', 'updatedAt']) &&
+        data.uid is string && data.uid == userId && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.deletionStatus in ['active', 'scheduled', 'deleted'] &&
+        (!('deletionScheduledAt' in data) || (data.deletionScheduledAt is string && data.deletionScheduledAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'nickname', 'avatarUrl', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60 &&
+        data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.isEmailVerified is bool &&
+        data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+        data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 40 &&
+        (!('nickname' in data) || (data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 && !data.nickname.matches('.*\\s.*'))) &&
+        (!('avatarUrl' in data) || isValidLogoUrl(data.avatarUrl)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProductGrant(data, userId) {
+      return data.keys().hasAll(['ownerId', 'clientId', 'name', 'iconType', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'clientId', 'name', 'iconType', 'status', 'logoUrl', 'authorizedAt', 'revokedDeviceIds', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.clientId is string && data.clientId.size() >= 2 && data.clientId.size() <= 64 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.iconType in ['search', 'lens', 'meteo', 'chat', 'kitt', 'translate', 'school', 'custom'] &&
+        data.status in ['authorized', 'revoked'] &&
+        (!('logoUrl' in data) || isValidLogoUrl(data.logoUrl)) &&
+        (!('authorizedAt' in data) || (data.authorizedAt is string && data.authorizedAt.size() <= 64)) &&
+        (!('revokedDeviceIds' in data) || (data.revokedDeviceIds is list && data.revokedDeviceIds.size() <= 50 && (data.revokedDeviceIds.size() == 0 || (data.revokedDeviceIds[0] is string && data.revokedDeviceIds[0].size() <= 128)))) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceSession(data, userId, deviceId) {
+      return data.keys().hasAll(['ownerId', 'deviceId', 'deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'createdAt', 'lastActiveAt']) &&
+        data.keys().hasOnly(['ownerId', 'deviceId', 'deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'createdAt', 'lastActiveAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.deviceId is string && data.deviceId == deviceId && data.deviceId.size() >= 4 && data.deviceId.size() <= 128 &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+        data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60 &&
+        data.operatingSystem is string && data.operatingSystem.size() >= 1 && data.operatingSystem.size() <= 60 &&
+        data.sessionStatus in ['active', 'revoked'] &&
+        data.createdAt is timestamp &&
+        data.lastActiveAt is timestamp;
+    }
+
+    function isValidSecurityConfig(data, userId) {
+      return data.keys().hasAll(['ownerId', 'passkeysCount', 'questionsCount', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'passkeysCount', 'questionsCount', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.passkeysCount is number && data.passkeysCount >= 0 && data.passkeysCount <= 20 &&
+        data.questionsCount is number && data.questionsCount >= 0 && data.questionsCount <= 10 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPasskeyCredential(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'credentialId', 'publicKeyAlgorithm', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'credentialId', 'publicKeyAlgorithm', 'publicKeySpki', 'transports', 'lastUsedAt', 'createdAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.credentialId is string && data.credentialId.size() >= 4 && data.credentialId.size() <= 256 &&
+        data.publicKeyAlgorithm is string && data.publicKeyAlgorithm.size() >= 1 && data.publicKeyAlgorithm.size() <= 60 &&
+        (!('publicKeySpki' in data) || (data.publicKeySpki is string && data.publicKeySpki.size() <= 1024)) &&
+        (!('transports' in data) || (data.transports is list && data.transports.size() <= 8 && (data.transports.size() == 0 || (data.transports[0] is string && data.transports[0].size() <= 32)))) &&
+        (!('lastUsedAt' in data) || (data.lastUsedAt is string && data.lastUsedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRecoveryQuestion(data, userId) {
+      return data.keys().hasAll(['ownerId', 'questionText', 'answerHash', 'salt', 'configuredAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'questionText', 'answerHash', 'salt', 'configuredAt', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
+        data.questionText is string && data.questionText.size() >= 5 && data.questionText.size() <= 160 &&
+        data.answerHash is string && data.answerHash.size() >= 32 && data.answerHash.size() <= 128 &&
+        data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 64 &&
+        data.configuredAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNicknameReservation(data, nickKey) {
+      return data.keys().hasAll(['ownerId', 'nickname', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'nickname', 'updatedAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
+        data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 &&
+        data.nickname.lower() == nickKey &&
+        !data.nickname.matches('.*\\s.*') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBigApp(data, clientId) {
+      return data.keys().hasAll(['clientId', 'ownerId', 'name', 'description', 'homepageUrl', 'redirectUri', 'iconType', 'allowedScopes', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['clientId', 'ownerId', 'name', 'description', 'homepageUrl', 'redirectUri', 'logoUrl', 'iconType', 'allowedScopes', 'createdAt', 'updatedAt']) &&
+        data.clientId is string && data.clientId == clientId && data.clientId.size() >= 2 && data.clientId.size() <= 64 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 200 &&
+        isValidRedirectOrAppUri(data.homepageUrl, 240) &&
+        isValidRedirectOrAppUri(data.redirectUri, 300) &&
+        (!('logoUrl' in data) || isValidLogoUrl(data.logoUrl)) &&
+        data.iconType in ['search', 'lens', 'meteo', 'chat', 'kitt', 'translate', 'school', 'custom'] &&
+        data.allowedScopes is list &&
+        data.allowedScopes.size() >= 1 &&
+        data.allowedScopes.size() <= 3 &&
+        data.allowedScopes[0] is string &&
+        data.allowedScopes.hasOnly(['openid', 'profile', 'email']) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSystemAdminConfig(data) {
+      return data.keys().hasAll(['adminUid', 'passcodeSalt', 'passcodeHash', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['adminUid', 'passcodeSalt', 'passcodeHash', 'createdAt', 'updatedAt']) &&
+        data.adminUid is string && data.adminUid == request.auth.uid && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+        data.passcodeSalt is string && data.passcodeSalt.size() >= 16 && data.passcodeSalt.size() <= 64 &&
+        data.passcodeHash is string && data.passcodeHash.size() >= 32 && data.passcodeHash.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. Account Root (/users/{userId})
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserRoot(incoming(), userId) &&
+        incoming().deletionStatus == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserRoot(incoming(), userId) &&
+        existing().deletionStatus != 'deleted' &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (incoming().deletionStatus == 'scheduled' && incoming().diff(existing()).affectedKeys().hasOnly(['deletionStatus', 'deletionScheduledAt', 'updatedAt'])) ||
+          (incoming().deletionStatus == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['deletionStatus', 'deletionScheduledAt', 'updatedAt'])) ||
+          (incoming().deletionStatus == 'deleted' && incoming().diff(existing()).affectedKeys().hasOnly(['deletionStatus', 'updatedAt']))
+        );
+
+      allow delete: if false;
+
+      // 2. Isolated Private PII Profile (/users/{userId}/private/{docId})
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'profile' && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+          docId == 'profile' &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          docId == 'profile' &&
+          isOwner(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'nickname', 'avatarUrl', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && docId == 'profile' && isOwner(userId);
+      }
+
+      // 3. Connected Big Ecosystem Platforms (/users/{userId}/products/{productId})
+      match /products/{productId} {
+        allow get: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(productId) &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidProductGrant(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(productId) &&
+          isOwner(userId) &&
+          isValidProductGrant(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().clientId == existing().clientId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconType', 'logoUrl', 'status', 'authorizedAt', 'revokedDeviceIds', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(productId) && isOwner(userId);
+      }
+
+      // 4. Device-Scoped Sessions (/users/{userId}/devices/{deviceId})
+      match /devices/{deviceId} {
+        allow get: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(deviceId) &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidDeviceSession(incoming(), userId, deviceId) &&
+          incoming().sessionStatus == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().lastActiveAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(deviceId) &&
+          isOwner(userId) &&
+          isValidDeviceSession(incoming(), userId, deviceId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().deviceId == existing().deviceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().lastActiveAt == request.time &&
+          (
+            (incoming().sessionStatus == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'lastActiveAt'])) ||
+            (incoming().sessionStatus == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['sessionStatus', 'lastActiveAt']))
+          );
+
+        allow delete: if isValidId(userId) && isValidId(deviceId) && isOwner(userId);
+      }
+
+      // 5. Security Metadata (/users/{userId}/security/{docId})
+      match /security/{docId} {
+        allow get: if isValidId(userId) && docId == 'recovery' && isOwner(userId);
+        allow list: if false;
+
+        allow create: if isValidId(userId) &&
+          docId == 'recovery' &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidSecurityConfig(incoming(), userId) &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          docId == 'recovery' &&
+          isOwner(userId) &&
+          isValidSecurityConfig(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['passkeysCount', 'questionsCount', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && docId == 'recovery' && isOwner(userId);
+      }
+
+      // 6. Real WebAuthn Passkeys (/users/{userId}/passkeys/{passkeyId})
+      match /passkeys/{passkeyId} {
+        allow get: if isValidId(userId) && isValidId(passkeyId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(passkeyId) &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidPasskeyCredential(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(passkeyId) &&
+          isOwner(userId) &&
+          isValidPasskeyCredential(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().credentialId == existing().credentialId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'lastUsedAt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(passkeyId) && isOwner(userId);
+      }
+
+      // 7. Real Salted Hashed Recovery Questions (/users/{userId}/recovery_questions/{questionId})
+      match /recovery_questions/{questionId} {
+        allow get: if isValidId(userId) && isValidId(questionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isValidId(userId) &&
+          isValidId(questionId) &&
+          isOwner(userId) &&
+          userRootExists(userId) &&
+          isValidRecoveryQuestion(incoming(), userId) &&
+          incoming().configuredAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isValidId(userId) &&
+          isValidId(questionId) &&
+          isOwner(userId) &&
+          isValidRecoveryQuestion(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().configuredAt == existing().configuredAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['questionText', 'answerHash', 'salt', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(questionId) && isOwner(userId);
+      }
+    }
+
+    // 8. Non-PII Nickname Uniqueness Reservations (/nicknames/{nicknameLower})
+    match /nicknames/{nicknameLower} {
+      allow get: if isSignedIn() && isValidNicknameKey(nicknameLower);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidNicknameKey(nicknameLower) &&
+        isValidNicknameReservation(incoming(), nicknameLower) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidNicknameKey(nicknameLower) &&
+        existing().ownerId == request.auth.uid &&
+        isValidNicknameReservation(incoming(), nicknameLower) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+        isValidNicknameKey(nicknameLower) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // 9. Big Ecosystem Registered Platforms (/apps/{clientId})
+    match /apps/{clientId} {
+      allow get: if isValidId(clientId);
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(clientId) &&
+        isValidBigApp(incoming(), clientId) &&
+        (!adminConfigExists() || isBigAdmin()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(clientId) &&
+        isValidBigApp(incoming(), clientId) &&
+        (isBigAdmin() || (!adminConfigExists() && existing().ownerId == request.auth.uid)) &&
+        incoming().clientId == existing().clientId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'homepageUrl', 'redirectUri', 'logoUrl', 'iconType', 'allowedScopes', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+        isValidId(clientId) &&
+        (isBigAdmin() || (!adminConfigExists() && existing().ownerId == request.auth.uid));
+    }
+
+    // 10. Big Ecosystem Admin Lock (/system/admin_config)
+    match /system/{docId} {
+      allow get: if isSignedIn() && docId == 'admin_config' && (!adminConfigExists() || isBigAdmin());
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        docId == 'admin_config' &&
+        !adminConfigExists() &&
+        isValidSystemAdminConfig(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        docId == 'admin_config' &&
+        isBigAdmin() &&
+        isValidSystemAdminConfig(incoming()) &&
+        incoming().adminUid == existing().adminUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['passcodeSalt', 'passcodeHash', 'updatedAt']);
+
+      allow delete: if false;
+    }
+  }
+}

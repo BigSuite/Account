@@ -1,0 +1,461 @@
+{
+  "entities": {
+    "UserAccountRoot": {
+      "title": "UserAccountRoot",
+      "description": "Root identity document for a Big Account user, storing non-PII lifecycle timestamps and deletion state.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletionStatus": {
+          "type": "string",
+          "enum": ["active", "scheduled", "deleted"],
+          "maxLength": 20
+        },
+        "deletionScheduledAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "deletionStatus", "createdAt", "updatedAt"]
+    },
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Strictly private PII profile data isolated inside users/{userId}/private/profile.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "lastName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "isEmailVerified": {
+          "type": "boolean"
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "gender": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "firstName", "lastName", "email", "isEmailVerified", "birthDate", "gender", "updatedAt"]
+    },
+    "UserProductGrant": {
+      "title": "UserProductGrant",
+      "description": "Authorization grant linking a Big ecosystem service to the user's account without storing product data.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "iconType": {
+          "type": "string",
+          "enum": ["search", "lens", "meteo", "chat", "kitt", "translate", "school", "custom"],
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["authorized", "revoked"],
+          "maxLength": 20
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "authorizedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "revokedDeviceIds": {
+          "type": "array",
+          "maxLength": 50
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "clientId", "name", "iconType", "status", "updatedAt"]
+    },
+    "UserDeviceSession": {
+      "title": "UserDeviceSession",
+      "description": "Per-device session record isolating which devices are signed in to this user's Big Account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "browser": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "operatingSystem": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "sessionStatus": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "maxLength": 20
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "deviceId", "deviceName", "browser", "operatingSystem", "sessionStatus", "createdAt", "lastActiveAt"]
+    },
+    "UserSecurityConfig": {
+      "title": "UserSecurityConfig",
+      "description": "Security metadata (recovery questions count, passkey status) stored without exposing raw secrets.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passkeysCount": {
+          "type": "number"
+        },
+        "questionsCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "passkeysCount", "questionsCount", "updatedAt"]
+    },
+    "NicknameReservation": {
+      "title": "NicknameReservation",
+      "description": "Non-PII nickname uniqueness lock owned by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nickname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "nickname", "updatedAt"]
+    },
+    "UserPasskeyCredential": {
+      "title": "UserPasskeyCredential",
+      "description": "WebAuthn public passkey credential metadata owned by the Big Account user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "credentialId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 256
+        },
+        "publicKeyAlgorithm": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "publicKeySpki": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "transports": {
+          "type": "array",
+          "maxLength": 8
+        },
+        "lastUsedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "credentialId", "publicKeyAlgorithm", "createdAt", "updatedAt"]
+    },
+    "UserRecoveryQuestion": {
+      "title": "UserRecoveryQuestion",
+      "description": "Hashed supplementary recovery question owned by the Big Account user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "questionText": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "answerHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "configuredAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "questionText", "answerHash", "salt", "configuredAt", "updatedAt"]
+    },
+    "BigEcosystemApp": {
+      "title": "BigEcosystemApp",
+      "description": "Registered autonomous platform in the Big ecosystem supporting Accedi con Big Account (Big Connect).",
+      "type": "object",
+      "properties": {
+        "clientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "homepageUrl": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 240,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9+.\\-]*://.+"
+        },
+        "redirectUri": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300,
+          "pattern": "^[a-zA-Z][a-zA-Z0-9+.\\-]*://.+"
+        },
+        "logoUrl": {
+          "type": "string",
+          "maxLength": 65536
+        },
+        "iconType": {
+          "type": "string",
+          "enum": ["search", "lens", "meteo", "chat", "kitt", "translate", "school", "custom"],
+          "maxLength": 20
+        },
+        "allowedScopes": {
+          "type": "array",
+          "maxLength": 3
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["clientId", "ownerId", "name", "description", "homepageUrl", "redirectUri", "iconType", "allowedScopes", "createdAt", "updatedAt"]
+    },
+    "SystemAdminConfig": {
+      "title": "SystemAdminConfig",
+      "description": "Single-owner salted passcode lock enabling serverless Big Connect Admin management on static hosts like GitHub Pages.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passcodeSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "passcodeHash": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminUid", "passcodeSalt", "passcodeHash", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccountRoot" },
+      "description": "Root account lifecycle document strictly owned by userId."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Isolated PII profile document strictly readable and writable only by the account owner."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/UserProductGrant" },
+      "description": "Authorized Big ecosystem platform grants for the account."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDeviceSession" },
+      "description": "Device-scoped session records ensuring each device only tracks authorized sessions of its signed-in owner."
+    },
+    "/users/{userId}/security/{docId}": {
+      "schema": { "$ref": "#/entities/UserSecurityConfig" },
+      "description": "Account security status metadata for passkeys and recovery questions."
+    },
+    "/users/{userId}/passkeys/{passkeyId}": {
+      "schema": { "$ref": "#/entities/UserPasskeyCredential" },
+      "description": "Real WebAuthn passkey credentials owned by the user."
+    },
+    "/users/{userId}/recovery_questions/{questionId}": {
+      "schema": { "$ref": "#/entities/UserRecoveryQuestion" },
+      "description": "Salted hashed supplementary recovery questions owned by the user."
+    },
+    "/nicknames/{nicknameLower}": {
+      "schema": { "$ref": "#/entities/NicknameReservation" },
+      "description": "Unique nickname reservation documents containing zero PII."
+    },
+    "/apps/{clientId}": {
+      "schema": { "$ref": "#/entities/BigEcosystemApp" },
+      "description": "Registered autonomous platforms authorized to display the Accedi con Big Account button."
+    },
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemAdminConfig" },
+      "description": "Single-owner admin configuration document (admin_config) protecting Big Connect administration."
+    }
+  }
+}

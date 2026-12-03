@@ -1,0 +1,7 @@
+{
+  "name": "Big Account",
+  "description": "Servizio centrale di identità e accesso dell'ecosistema Big. Gestisci profilo, accessi dei prodotti, dispositivi e sicurezza con riservatezza assoluta.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
