@@ -668,11 +668,16 @@ export default function App() {
             isCloudAuthenticated={Boolean(cloudUser)}
             uid={cloudUser?.uid}
             isOpen={isLocked}
+            requiresPasswordOnly={Boolean(
+              deletionSchedule &&
+                (deletionSchedule.status === 'executed' ||
+                  new Date(deletionSchedule.effectiveAt).getTime() <= Date.now())
+            )}
             onSuccess={() => {
               setIsLocked(false);
               if (deletionSchedule && (deletionSchedule.status === 'executed' || new Date(deletionSchedule.effectiveAt).getTime() <= Date.now()) && cloudUser) {
                 finalizeExpiredCloudDeletion(cloudUser, user.nickname)
-                  .then(() => showToast('Eliminazione definitiva completata.'))
+                  .then(() => showToast('Big Account eliminato definitivamente anche dal database.'))
                   .catch(() => undefined);
                 return;
               }

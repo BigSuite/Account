@@ -1061,13 +1061,21 @@ export async function removeAccountFromThisDeviceOnly(uid: string): Promise<void
 }
 
 /**
- * Esegue la cancellazione definitiva dell'account allo scadere della finestra di 24 ore.
+ * Esegue la cancellazione definitiva dell'account (Auth + tutti i documenti Firestore, incluso /users/{uid}) allo scadere delle 24 ore.
  */
 export async function finalizeExpiredCloudDeletion(
   firebaseUser: User,
   nickname?: string
 ): Promise<'deleted' | 'requires_reauth'> {
   const uid = firebaseUser.uid;
+  const lastSignInStr = firebaseUser.metadata?.lastSignInTime;
+  if (lastSignInStr) {
+    const lastSignInMs = new Date(lastSignInStr).getTime();
+    if (Number.isFinite(lastSignInMs) && Date.now() - lastSignInMs > 4 * 60 * 1000) {
+      return 'requires_reauth';
+    }
+  }
+
   const deleteSubcollection = async (colName: string) => {
     const snap = await getDocs(
       query(collection(db, 'users', uid, colName), where('ownerId', '==', uid))
@@ -1087,10 +1095,7 @@ export async function finalizeExpiredCloudDeletion(
     await deleteDoc(doc(db, 'nicknames', nickname.toLowerCase())).catch(() => undefined);
   }
 
-  await updateDoc(doc(db, 'users', uid), {
-    deletionStatus: 'deleted',
-    updatedAt: serverTimestamp(),
-  }).catch(() => undefined);
+  await deleteDoc(doc(db, 'users', uid)).catch(() => undefined);
 
   forgetAccountOnThisDevice(uid);
   clearDevicePasskeyQuickLogin(uid);

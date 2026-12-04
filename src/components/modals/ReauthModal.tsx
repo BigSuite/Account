@@ -16,6 +16,7 @@ interface ReauthModalProps {
   isCloudAuthenticated: boolean;
   uid?: string;
   isOpen: boolean;
+  requiresPasswordOnly?: boolean;
   onSuccess: () => void;
   onSwitchAccountRequest: () => void;
 }
@@ -26,6 +27,7 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
   isCloudAuthenticated,
   uid,
   isOpen,
+  requiresPasswordOnly = false,
   onSuccess,
   onSwitchAccountRequest,
 }) => {
@@ -107,8 +109,17 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
           Area protetta Big Account
         </h3>
         <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-1 mb-4">
-          Inserisci la password o usa la passkey per sbloccare l&apos;account di{' '}
-          <strong>{user.firstName}</strong>.
+          {requiresPasswordOnly ? (
+            <>
+              Per completare l&apos;eliminazione definitiva di <strong>{user.firstName}</strong> dal
+              database, inserisci la tua password attuale.
+            </>
+          ) : (
+            <>
+              Inserisci la password o usa la passkey per sbloccare l&apos;account di{' '}
+              <strong>{user.firstName}</strong>.
+            </>
+          )}
         </p>
 
         <form onSubmit={handlePasswordSubmit} className="space-y-3 text-left">
@@ -159,25 +170,29 @@ export const ReauthModal: React.FC<ReauthModalProps> = ({
           </button>
         </form>
 
-        <div className="my-3 flex items-center gap-2 text-xs text-slate-500 dark:text-[#A8B3C5]">
-          <span className="flex-1 border-t border-slate-900/10 dark:border-white/10" />
-          <span>oppure</span>
-          <span className="flex-1 border-t border-slate-900/10 dark:border-white/10" />
-        </div>
+        {!requiresPasswordOnly && (
+          <>
+            <div className="my-3 flex items-center gap-2 text-xs text-slate-500 dark:text-[#A8B3C5]">
+              <span className="flex-1 border-t border-slate-900/10 dark:border-white/10" />
+              <span>oppure</span>
+              <span className="flex-1 border-t border-slate-900/10 dark:border-white/10" />
+            </div>
 
-        <button
-          type="button"
-          onClick={handlePasskeyAuth}
-          disabled={isVerifying || passkeys.length === 0}
-          className="w-full min-h-[44px] bg-slate-900/[0.05] hover:bg-slate-900/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-900/10 dark:border-white/10 text-slate-900 dark:text-white font-semibold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-45"
-        >
-          <KeyRound className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
-          <span>
-            {passkeys.length > 0
-              ? 'Usa passkey o biometria'
-              : 'Nessuna passkey configurata'}
-          </span>
-        </button>
+            <button
+              type="button"
+              onClick={handlePasskeyAuth}
+              disabled={isVerifying || passkeys.length === 0}
+              className="w-full min-h-[44px] bg-slate-900/[0.05] hover:bg-slate-900/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-900/10 dark:border-white/10 text-slate-900 dark:text-white font-semibold py-2.5 rounded-xl text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-45"
+            >
+              <KeyRound className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
+              <span>
+                {passkeys.length > 0
+                  ? 'Usa passkey o biometria'
+                  : 'Nessuna passkey configurata'}
+              </span>
+            </button>
+          </>
+        )}
 
         <div className="mt-5 pt-3 border-t border-slate-900/10 dark:border-white/10">
           <button

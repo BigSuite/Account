@@ -83,7 +83,7 @@
 
 /* Popup / Modali semitrasparenti con blur */
 .big-modal-glass {
-  background: rgba(255, 255, 255, 0.78);
+  background: rgba(255, 255, 255, 0.88);
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
   border: 1px solid rgba(15, 23, 42, 0.1);
@@ -92,10 +92,29 @@
 }
 
 .dark .big-modal-glass {
-  background: rgba(27, 33, 45, 0.76);
+  background: rgba(24, 30, 42, 0.88);
   backdrop-filter: blur(28px) saturate(160%);
   -webkit-backdrop-filter: blur(28px) saturate(160%);
   border: 1px solid rgba(255, 255, 255, 0.13);
   color: #ffffff;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Menù delle opzioni (4 puntini) più coprente e leggibile sopra le schede */
+.big-menu-glass {
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  color: #141923;
+  box-shadow: 0 24px 56px rgba(15, 35, 70, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.dark .big-menu-glass {
+  background: rgba(20, 25, 36, 0.96);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }

@@ -298,7 +298,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                   layoutId="big-welcome-options-morph"
                   transition={MENU_SPRING}
                   style={{ borderRadius: 24 }}
-                  className="absolute right-0 top-0 w-76 max-w-[calc(100vw-2rem)] big-modal-glass p-3.5 z-50 origin-top-right overflow-hidden"
+                  className="absolute right-0 top-0 w-76 max-w-[calc(100vw-2rem)] big-menu-glass p-3.5 z-50 origin-top-right overflow-hidden"
                   role="menu"
                   aria-label="Opzioni aspetto Big Account"
                 >

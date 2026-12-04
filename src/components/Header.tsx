@@ -123,7 +123,7 @@ export const Header: React.FC<HeaderProps> = ({
                   layoutId="big-header-options-morph"
                   transition={MENU_SPRING}
                   style={{ borderRadius: 24 }}
-                  className="absolute right-0 top-0 w-80 max-w-[calc(100vw-2rem)] big-modal-glass p-3 z-50 origin-top-right overflow-hidden"
+                  className="absolute right-0 top-0 w-80 max-w-[calc(100vw-2rem)] big-menu-glass p-3 z-50 origin-top-right overflow-hidden"
                   role="menu"
                   aria-label="Menù opzioni Big Account"
                 >

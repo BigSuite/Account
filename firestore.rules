@@ -235,7 +235,9 @@ service cloud.firestore {
           (incoming().deletionStatus == 'deleted' && incoming().diff(existing()).affectedKeys().hasOnly(['deletionStatus', 'updatedAt']))
         );
 
-      allow delete: if false;
+      allow delete: if isValidId(userId) &&
+        isOwner(userId) &&
+        existing().deletionStatus in ['scheduled', 'deleted'];
 
       // 2. Isolated Private PII Profile (/users/{userId}/private/{docId})
       match /private/{docId} {
