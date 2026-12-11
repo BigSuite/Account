@@ -33,7 +33,7 @@
     },
     "UserPrivateProfile": {
       "title": "UserPrivateProfile",
-      "description": "Strictly private PII profile data isolated inside users/{userId}/private/profile.",
+      "description": "Zero-knowledge encrypted PII profile vault inside users/{userId}/private/profile. Plaintext PII is never stored in Firestore.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -42,51 +42,58 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "firstName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 60
+        "vaultVersion": {
+          "type": "number"
         },
-        "lastName": {
+        "iv": {
           "type": "string",
-          "minLength": 1,
-          "maxLength": 60
+          "minLength": 8,
+          "maxLength": 64
         },
-        "email": {
+        "ciphertext": {
           "type": "string",
-          "format": "email",
-          "minLength": 3,
-          "maxLength": 160
+          "minLength": 16,
+          "maxLength": 96000
+        },
+        "wrappedDek": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "wrapIv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "keySalt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "recoveryWrappedDek": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 256
+        },
+        "recoveryWrapIv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "recoverySalt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
         },
         "isEmailVerified": {
           "type": "boolean"
-        },
-        "birthDate": {
-          "type": "string",
-          "minLength": 10,
-          "maxLength": 10,
-          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
-        },
-        "gender": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "nickname": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "avatarUrl": {
-          "type": "string",
-          "maxLength": 65536
         },
         "updatedAt": {
           "type": "string",
           "format": "date-time"
         }
       },
-      "required": ["ownerId", "firstName", "lastName", "email", "isEmailVerified", "birthDate", "gender", "updatedAt"]
+      "required": ["ownerId", "vaultVersion", "iv", "ciphertext", "wrappedDek", "wrapIv", "keySalt", "isEmailVerified", "updatedAt"]
     },
     "UserProductGrant": {
       "title": "UserProductGrant",
@@ -141,7 +148,7 @@
     },
     "UserDeviceSession": {
       "title": "UserDeviceSession",
-      "description": "Per-device session record isolating which devices are signed in to this user's Big Account.",
+      "description": "Per-device and per-browser session record isolating which browsers/devices are signed in to this user's Big Account.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -160,6 +167,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 80
+        },
+        "isCustomName": {
+          "type": "boolean"
         },
         "browser": {
           "type": "string",
@@ -210,29 +220,6 @@
         }
       },
       "required": ["ownerId", "passkeysCount", "questionsCount", "updatedAt"]
-    },
-    "NicknameReservation": {
-      "title": "NicknameReservation",
-      "description": "Non-PII nickname uniqueness lock owned by a signed-in user.",
-      "type": "object",
-      "properties": {
-        "ownerId": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "nickname": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
-      },
-      "required": ["ownerId", "nickname", "updatedAt"]
     },
     "UserPasskeyCredential": {
       "title": "UserPasskeyCredential",
@@ -423,7 +410,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateProfile" },
-      "description": "Isolated PII profile document strictly readable and writable only by the account owner."
+      "description": "Zero-knowledge encrypted PII profile vault strictly readable and writable only by the account owner."
     },
     "/users/{userId}/products/{productId}": {
       "schema": { "$ref": "#/entities/UserProductGrant" },
@@ -431,7 +418,7 @@
     },
     "/users/{userId}/devices/{deviceId}": {
       "schema": { "$ref": "#/entities/UserDeviceSession" },
-      "description": "Device-scoped session records ensuring each device only tracks authorized sessions of its signed-in owner."
+      "description": "Device and browser-scoped session records ensuring each browser/device only tracks authorized sessions of its signed-in owner."
     },
     "/users/{userId}/security/{docId}": {
       "schema": { "$ref": "#/entities/UserSecurityConfig" },
@@ -444,10 +431,6 @@
     "/users/{userId}/recovery_questions/{questionId}": {
       "schema": { "$ref": "#/entities/UserRecoveryQuestion" },
       "description": "Salted hashed supplementary recovery questions owned by the user."
-    },
-    "/nicknames/{nicknameLower}": {
-      "schema": { "$ref": "#/entities/NicknameReservation" },
-      "description": "Unique nickname reservation documents containing zero PII."
     },
     "/apps/{clientId}": {
       "schema": { "$ref": "#/entities/BigEcosystemApp" },

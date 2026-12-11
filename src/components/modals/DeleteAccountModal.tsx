@@ -38,7 +38,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
   const [isVerifying, setIsVerifying] = useState(false);
 
   const now = new Date();
-  const effectiveDate = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+  const effectiveDate = new Date(now.getTime() + 12 * 60 * 60 * 1000);
   const formattedEffective = effectiveDate.toLocaleString('it-IT', {
     dateStyle: 'full',
     timeStyle: 'medium',
@@ -198,7 +198,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
                   Elimina Big Account definitivamente (tutti i dispositivi)
                 </p>
                 <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed mt-0.5">
-                  Avvia la cancellazione completa del profilo, delle credenziali e di tutte le piattaforme collegate dopo una finestra di sicurezza di 24 ore.
+                  Avvia la cancellazione completa del profilo, delle credenziali e di tutte le piattaforme collegate dopo una finestra di sicurezza di 12 ore.
                 </p>
               </div>
             </button>
@@ -209,10 +209,10 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
               <div className="p-4 bg-red-500/10 border border-red-500/25 rounded-xl space-y-2">
                 <h4 className="font-bold text-[#C7353F] dark:text-red-400 flex items-center gap-2">
                   <Clock className="w-4 h-4" />
-                  <span>Finestra di recupero di 24 ore</span>
+                  <span>Finestra di recupero di 12 ore</span>
                 </h4>
                 <p className="text-xs leading-relaxed">
-                  La cancellazione non è immediata: hai <strong>24 ore di tempo</strong> per annullarla. L’eliminazione definitiva avverrà il:
+                  La cancellazione non è immediata: hai <strong>12 ore di tempo</strong> per annullarla. L’eliminazione definitiva avverrà il:
                 </p>
                 <p className="font-mono text-xs font-bold text-[#C7353F] dark:text-red-300 bg-white/70 dark:bg-black/25 px-2.5 py-1.5 rounded-lg border border-red-500/20">
                   {formattedEffective}
@@ -220,7 +220,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
               </div>
 
               <div className="space-y-2 text-xs text-slate-600 dark:text-[#A8B3C5]">
-                <p className="font-semibold text-slate-900 dark:text-white">Cosa comporterà dopo le 24 ore:</p>
+                <p className="font-semibold text-slate-900 dark:text-white">Cosa comporterà dopo le 12 ore:</p>
                 <ul className="list-disc pl-5 space-y-1">
                   <li>Revoca definitiva di credenziali, password e passkey associate.</li>
                   <li>Rimozione dell’accesso a tutte le piattaforme esterne collegate al tuo Big Account.</li>
@@ -236,7 +236,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
                   className="mt-0.5 rounded text-[#C7353F] focus:ring-[#C7353F]"
                 />
                 <span className="text-xs">
-                  Ho compreso che ho 24 ore per annullare la cancellazione prima che diventi definitiva.
+                  Ho compreso che ho 12 ore per annullare la cancellazione prima che diventi definitiva.
                 </span>
               </label>
             </>
@@ -333,7 +333,7 @@ export const DeleteAccountModal: React.FC<DeleteAccountModalProps> = ({
                   ? 'Verifica...'
                   : scope === 'device_only'
                   ? 'Rimuovi da questo dispositivo'
-                  : 'Avvia finestra di 24 ore'}
+                  : 'Avvia finestra di 12 ore'}
               </button>
             </div>
           </div>

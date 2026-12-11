@@ -651,7 +651,7 @@ export const AdminConnectDashboard: React.FC<AdminConnectDashboardProps> = ({
                       onChange={e => setAllowProfile(e.target.checked)}
                       className="rounded accent-[#0066FF]"
                     />
-                    <span>Nome o nickname pubblico (profile)</span>
+                    <span>Nome e foto profilo (profile)</span>
                   </label>
                   <label className="flex items-center gap-2 text-slate-700 dark:text-[#DCE4F2] cursor-pointer">
                     <input

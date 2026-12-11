@@ -173,7 +173,9 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                 Profilo
               </p>
               <p className="text-[12.5px] text-[#465162] leading-snug">
-                Foto profilo
+                {user.vaultState === 'needs_password_or_recovery'
+                  ? 'Profilo cifrato · Sblocca'
+                  : 'Dati cifrati · Foto profilo'}
               </p>
             </div>
           </div>
@@ -371,8 +373,9 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
           </div>
 
           <div className="mt-3 flex items-end justify-between gap-2">
-            <p className="text-[12px] leading-[1.35] text-slate-600 dark:text-[#B8C2D1]">
-              {currentSession ? currentSession.deviceName : 'Questo dispositivo'} · Attivo ora
+            <p className="text-[12px] leading-[1.35] text-slate-600 dark:text-[#B8C2D1] truncate">
+              {currentSession ? currentSession.deviceName : 'Questo dispositivo'} · {sessions.length}{' '}
+              {sessions.length === 1 ? 'sessione' : 'sessioni'}
             </p>
             <span className="text-[13.5px] font-medium text-[#141923] dark:text-[#E8EEF8] shrink-0">
               Gestisci

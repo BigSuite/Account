@@ -660,7 +660,6 @@ export interface BigConnectPayload {
   type: 'BIG_ACCOUNT_AUTH_SUCCESS';
   big_uid: string;
   big_name: string;
-  big_nickname?: string;
   big_email?: string;
   big_client: string;
   big_scope: string;
@@ -677,15 +676,12 @@ export function buildBigConnectPayload(
   const payload: BigConnectPayload = {
     type: 'BIG_ACCOUNT_AUTH_SUCCESS',
     big_uid: user.id,
-    big_name: user.nickname || `${user.firstName} ${user.lastName}`.trim(),
+    big_name: `${user.firstName} ${user.lastName}`.trim() || 'Utente Big',
     big_client: app.clientId,
     big_scope: approvedScopes.join(','),
     big_granted_at: new Date().toISOString(),
     state,
   };
-  if (user.nickname) {
-    payload.big_nickname = user.nickname;
-  }
   if (approvedScopes.includes('email')) {
     payload.big_email = user.email;
   }
@@ -697,7 +693,6 @@ export function buildBigConnectCallbackUrl(redirectUri: string, payload: BigConn
   const hashParams = new URLSearchParams();
   hashParams.set('big_uid', payload.big_uid);
   hashParams.set('big_name', payload.big_name);
-  if (payload.big_nickname) hashParams.set('big_nickname', payload.big_nickname);
   if (payload.big_email) hashParams.set('big_email', payload.big_email);
   hashParams.set('big_client', payload.big_client);
   hashParams.set('big_scope', payload.big_scope);
@@ -768,7 +763,6 @@ export function buildStandardIntegrationSnippets(
     const bigUser = {
       uid: params.get("big_uid"),
       name: params.get("big_name"),
-      nickname: params.get("big_nickname"),
       email: params.get("big_email"),
     };
     console.log("Connesso con Big Account:", bigUser);
@@ -800,7 +794,6 @@ export function consumeBigConnectCallback() {
   const user = {
     uid: params.get('big_uid')!,
     name: params.get('big_name') || 'Utente Big',
-    nickname: params.get('big_nickname') || undefined,
     email: params.get('big_email') || undefined,
   };
   sessionStorage.removeItem('big_oauth_state');

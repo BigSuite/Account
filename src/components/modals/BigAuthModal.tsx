@@ -55,7 +55,6 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
   const [birthDate, setBirthDate] = useState('2002-05-15');
   const [isBirthDateValid, setIsBirthDateValid] = useState(true);
   const [gender, setGender] = useState('Preferisco non specificare');
-  const [nickname, setNickname] = useState('');
 
   const [error, setError] = useState('');
   const [isProviderDisabled, setIsProviderDisabled] = useState(false);
@@ -73,6 +72,16 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     }
   }, [isOpen, initialMode]);
 
+  const switchMode = (next: BigAuthModalMode) => {
+    setMode(next);
+    setPassword('');
+    setShowPassword(false);
+    setError('');
+    setIsProviderDisabled(false);
+    setIsPasskeyIframeBlocked(false);
+    setRecoverySent(false);
+  };
+
   const getPasswordStrength = (pass: string) => {
     let score = 0;
     if (pass.length >= 8) score++;
@@ -89,20 +98,27 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
 
   const strength = getPasswordStrength(password);
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
     setIsPasskeyIframeBlocked(false);
 
-    if (!email.trim() || !password) {
-      setError('Inserisci la tua email di recupero e la password del Big Account.');
+    const fd = new FormData(e.currentTarget);
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+    const submittedPassword = String(fd.get('password') ?? password);
+
+    if (submittedEmail !== email) setEmail(submittedEmail);
+    if (submittedPassword !== password) setPassword(submittedPassword);
+
+    if (!submittedEmail || !submittedPassword) {
+      setError('Inserisci la tua email e la password del Big Account.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      await signInBigAccountWithFirebase(email, password);
+      await signInBigAccountWithFirebase(submittedEmail, submittedPassword);
       onSuccess('Accesso al tuo Big Account completato.');
       onClose();
     } catch (err) {
@@ -135,12 +151,18 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
 
-    if (!firstName.trim() || !lastName.trim() || !email.trim() || !password) {
+    const fd = new FormData(e.currentTarget);
+    const submittedFirstName = String(fd.get('firstName') ?? firstName).trim();
+    const submittedLastName = String(fd.get('lastName') ?? lastName).trim();
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+    const submittedPassword = String(fd.get('password') ?? password);
+
+    if (!submittedFirstName || !submittedLastName || !submittedEmail || !submittedPassword) {
       setError('Compila tutti i campi obbligatori.');
       return;
     }
@@ -150,12 +172,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       return;
     }
 
-    if (nickname.trim() && /\s/.test(nickname.trim())) {
-      setError('Il nickname non può contenere spazi.');
-      return;
-    }
-
-    if (password.length < 8) {
+    if (submittedPassword.length < 8) {
       setError('La password deve contenere almeno 8 caratteri.');
       return;
     }
@@ -163,13 +180,12 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     setIsSubmitting(true);
     try {
       await registerBigAccountWithFirebase({
-        firstName,
-        lastName,
-        email,
-        password,
+        firstName: submittedFirstName,
+        lastName: submittedLastName,
+        email: submittedEmail,
+        password: submittedPassword,
         birthDate,
         gender,
-        nickname: nickname.trim() || undefined,
       });
       onSuccess('Big Account creato! Abbiamo inviato una verifica alla tua email di recupero.');
       onClose();
@@ -182,20 +198,23 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     }
   };
 
-  const handleSendRecovery = async (e: React.FormEvent) => {
+  const handleSendRecovery = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
     setRecoverySent(false);
 
-    if (!email.trim()) {
+    const fd = new FormData(e.currentTarget);
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+
+    if (!submittedEmail) {
       setError('Inserisci l’email di recupero associata al tuo Big Account.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      await sendBigAccountRecoveryEmail(email);
+      await sendBigAccountRecoveryEmail(submittedEmail);
       setRecoverySent(true);
     } catch (err) {
       const mapped = mapFirebaseAuthError(err);
@@ -230,10 +249,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
         <div className="grid grid-cols-2 gap-1.5 p-1 mt-4 rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.07]">
           <button
             type="button"
-            onClick={() => {
-              setMode('login');
-              setError('');
-            }}
+            onClick={() => switchMode('login')}
             className={`min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
               mode === 'login'
                 ? 'bg-white dark:bg-[#0066FF] text-[#062B63] dark:text-white shadow-sm'
@@ -245,10 +261,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => {
-              setMode('register');
-              setError('');
-            }}
+            onClick={() => switchMode('register')}
             className={`min-h-[40px] rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
               mode === 'register'
                 ? 'bg-white dark:bg-[#0066FF] text-[#062B63] dark:text-white shadow-sm'
@@ -262,11 +275,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       ) : (
         <button
           type="button"
-          onClick={() => {
-            setMode('login');
-            setError('');
-            setRecoverySent(false);
-          }}
+          onClick={() => switchMode('login')}
           className="mt-4 inline-flex items-center gap-1.5 text-xs font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
@@ -275,7 +284,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       )}
 
       {mode === 'login' && (
-        <form onSubmit={handleLogin} className="mt-4 space-y-4">
+        <form key="modal-login-form" onSubmit={handleLogin} className="mt-4 space-y-4">
           <div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Accedi al tuo Big Account</h3>
             <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
@@ -304,11 +313,20 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           )}
 
           <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+            <label
+              htmlFor="modal-login-email"
+              className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+            >
               Email di accesso / recupero
             </label>
             <input
+              id="modal-login-email"
+              name="email"
               type="email"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={email}
               onChange={e => setEmail(e.target.value)}
@@ -319,15 +337,15 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
 
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2]">
+              <label
+                htmlFor="modal-login-password"
+                className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2]"
+              >
                 Password
               </label>
               <button
                 type="button"
-                onClick={() => {
-                  setMode('recovery');
-                  setError('');
-                }}
+                onClick={() => switchMode('recovery')}
                 className="text-xs font-medium text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
               >
                 Password dimenticata?
@@ -335,7 +353,10 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
             </div>
             <div className="relative">
               <input
+                id="modal-login-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
+                autoComplete="current-password"
                 required
                 value={password}
                 onChange={e => setPassword(e.target.value)}
@@ -346,6 +367,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
                 type="button"
                 onClick={() => setShowPassword(p => !p)}
                 className="absolute right-3 top-3 text-slate-500 dark:text-[#A8B3C5]"
+                aria-label="Mostra o nascondi password"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -404,21 +426,27 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       )}
 
       {mode === 'register' && (
-        <form onSubmit={handleRegister} className="mt-4 space-y-3.5">
+        <form key="modal-register-form" onSubmit={handleRegister} className="mt-4 space-y-3.5">
           <div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Crea un nuovo Big Account</h3>
             <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
-              La tua email resta privata e serve esclusivamente per sicurezza e recupero account.
+              I tuoi dati vengono cifrati prima del salvataggio e la tua email resta privata per il recupero.
             </p>
           </div>
 
           <div className="grid grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+              <label
+                htmlFor="modal-register-firstname"
+                className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+              >
                 Nome <span className="text-[#C7353F]">*</span>
               </label>
               <input
+                id="modal-register-firstname"
+                name="firstName"
                 type="text"
+                autoComplete="given-name"
                 required
                 value={firstName}
                 onChange={e => setFirstName(e.target.value)}
@@ -427,11 +455,17 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+              <label
+                htmlFor="modal-register-lastname"
+                className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+              >
                 Cognome <span className="text-[#C7353F]">*</span>
               </label>
               <input
+                id="modal-register-lastname"
+                name="lastName"
                 type="text"
+                autoComplete="family-name"
                 required
                 value={lastName}
                 onChange={e => setLastName(e.target.value)}
@@ -442,11 +476,20 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+            <label
+              htmlFor="modal-register-email"
+              className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+            >
               Email per recupero account <span className="text-[#C7353F]">*</span>
             </label>
             <input
+              id="modal-register-email"
+              name="email"
               type="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={email}
               onChange={e => setEmail(e.target.value)}
@@ -460,12 +503,18 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+            <label
+              htmlFor="modal-register-password"
+              className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+            >
               Password <span className="text-[#C7353F]">*</span>
             </label>
             <div className="relative">
               <input
+                id="modal-register-password"
+                name="password"
                 type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
                 required
                 value={password}
                 onChange={e => setPassword(e.target.value)}
@@ -476,6 +525,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
                 type="button"
                 onClick={() => setShowPassword(p => !p)}
                 className="absolute right-3 top-2.5 text-slate-500 dark:text-[#A8B3C5]"
+                aria-label="Mostra o nascondi password"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -501,34 +551,25 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
             }}
           />
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <div>
-              <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
-                Nickname <span className="font-normal text-slate-500">(opzionale)</span>
-              </label>
-              <input
-                type="text"
-                value={nickname}
-                onChange={e => setNickname(e.target.value)}
-                placeholder="Mario_99"
-                className="w-full px-3 py-2 text-sm bg-white/80 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
-                Genere
-              </label>
-              <select
-                value={gender}
-                onChange={e => setGender(e.target.value)}
-                className="w-full px-2.5 py-2 text-sm bg-white/80 dark:bg-[#192338] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-              >
-                <option value="Preferisco non specificare">Non specificato</option>
-                <option value="Femminile">Femminile</option>
-                <option value="Maschile">Maschile</option>
-                <option value="Non binario">Non binario</option>
-              </select>
-            </div>
+          <div>
+            <label
+              htmlFor="modal-register-gender"
+              className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+            >
+              Genere
+            </label>
+            <select
+              id="modal-register-gender"
+              name="gender"
+              value={gender}
+              onChange={e => setGender(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white/80 dark:bg-[#192338] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+            >
+              <option value="Preferisco non specificare">Preferisco non specificare</option>
+              <option value="Femminile">Femminile</option>
+              <option value="Maschile">Maschile</option>
+              <option value="Non binario">Non binario</option>
+            </select>
           </div>
 
           {error && (
@@ -556,7 +597,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       )}
 
       {mode === 'recovery' && (
-        <form onSubmit={handleSendRecovery} className="mt-4 space-y-4">
+        <form key="modal-recovery-form" onSubmit={handleSendRecovery} className="mt-4 space-y-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#0066FF]/12 flex items-center justify-center text-[#0066FF] dark:text-[#7EB2FF]">
               <KeyRound className="w-5 h-5" />
@@ -570,11 +611,20 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+            <label
+              htmlFor="modal-recovery-email"
+              className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+            >
               Email di recupero registrata
             </label>
             <input
+              id="modal-recovery-email"
+              name="email"
               type="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               required
               value={email}
               onChange={e => setEmail(e.target.value)}

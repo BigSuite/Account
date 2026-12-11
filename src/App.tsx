@@ -15,7 +15,8 @@ import {
   getDeviceBoundAccounts,
   refreshBigEmailVerification,
   removeAccountFromThisDeviceOnly,
-  resendBigEmailVerification,
+  renameCloudDevice,
+  resendBigEmailVerificationWithPassword,
   revokeCloudDevice,
   saveCloudProfile,
   scheduleCloudDeletion,
@@ -116,17 +117,16 @@ export default function App() {
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  // Area admin segreta (protetta da password lato server)
+  // Area admin segreta
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => isInitialAdminRoute());
 
-  // Stato dati identità (popolato esclusivamente dall'account autenticato su Firestore)
+  // Stato dati identità (decifrati localmente dall'account autenticato su Firestore)
   const [user, setUser] = useState<UserProfile>(EMPTY_USER_PROFILE);
   const [products, setProducts] = useState<ProductGrant[]>([]);
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
   const [passkeys, setPasskeys] = useState<PasskeyCredential[]>([]);
   const [questions, setQuestions] = useState<SecurityQuestion[]>([]);
   const [deletionSchedule, setDeletionSchedule] = useState<DeletionSchedule | null>(null);
-  // Solo gli account effettivamente usati su QUESTO dispositivo (mai di altri dispositivi/utenti)
   const [deviceAccounts, setDeviceAccounts] = useState<LocalDeviceAccount[]>(() =>
     getDeviceBoundAccounts()
   );
@@ -156,7 +156,7 @@ export default function App() {
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3600);
+    setTimeout(() => setToastMessage(null), 3800);
   };
 
   const openAuthModal = (mode: BigAuthModalMode) => {
@@ -180,24 +180,34 @@ export default function App() {
       setAuthReady(true);
 
       if (fbUser) {
-        const nameParts = (fbUser.displayName || '').trim().split(/\s+/);
         setUser(prev => ({
           ...prev,
           id: fbUser.uid,
-          firstName: nameParts[0] || prev.firstName || 'Utente',
-          lastName: nameParts.slice(1).join(' ') || prev.lastName || 'Big',
           email: fbUser.email || prev.email,
           isEmailVerified: Boolean(fbUser.emailVerified),
         }));
 
         try {
-          await ensureUserCloudWorkspace(fbUser);
+          const workspaceResult = await ensureUserCloudWorkspace(fbUser);
           setDeviceAccounts(getDeviceBoundAccounts());
+
+          if (workspaceResult.status === 'revoked_remotely') {
+            showToast('Questo dispositivo è stato disconnesso da remoto.');
+            return;
+          }
+          if (workspaceResult.status === 'deleted_expired') {
+            showToast('Big Account eliminato definitivamente allo scadere delle 12 ore.');
+            return;
+          }
 
           unsubCloud = subscribeToCloudAccount(fbUser.uid, {
             onProfile: cloudProfile => setUser(cloudProfile),
             onProducts: cloudProducts => setProducts(cloudProducts),
             onDevices: cloudDevices => setSessions(cloudDevices),
+            onCurrentDeviceRevoked: () => {
+              signOut(auth).catch(() => undefined);
+              showToast('Sessione disconnessa da un altro dispositivo.');
+            },
             onPasskeys: cloudPasskeys => setPasskeys(cloudPasskeys),
             onRecoveryQuestions: cloudQuestions => setQuestions(cloudQuestions),
             onSecurityMeta: () => {
@@ -205,6 +215,11 @@ export default function App() {
             },
             onDeletion: schedule => setDeletionSchedule(schedule),
           });
+
+          if (workspaceResult.status === 'deletion_requires_reauth') {
+            setIsLocked(true);
+            showToast('Finestra di 12 ore conclusa: conferma la password per completare la rimozione.');
+          }
         } catch (err) {
           console.error('Errore inizializzazione profilo Firebase:', err);
           showToast('Connessione al profilo protetto non riuscita.');
@@ -239,12 +254,12 @@ export default function App() {
     };
   }, []);
 
-  // Esecuzione automatica reale alla scadenza della finestra di sicurezza di 24 ore
+  // Esecuzione automatica reale alla scadenza della finestra di sicurezza di 12 ore
   useEffect(() => {
     if (
       !cloudUser ||
       !deletionSchedule ||
-      (deletionSchedule.status !== 'pending_24h' && deletionSchedule.status !== 'executed')
+      (deletionSchedule.status !== 'pending_12h' && deletionSchedule.status !== 'executed')
     ) {
       return;
     }
@@ -256,13 +271,13 @@ export default function App() {
       if (deletionExecutionRef.current === guardKey) return;
       deletionExecutionRef.current = guardKey;
 
-      finalizeExpiredCloudDeletion(cloudUser, user.nickname)
+      finalizeExpiredCloudDeletion(cloudUser)
         .then(result => {
           if (result === 'requires_reauth') {
-            showToast('Finestra di 24 ore conclusa: conferma l’identità per completare l’eliminazione.');
+            showToast('Finestra di 12 ore conclusa: conferma l’identità per completare l’eliminazione.');
             setIsLocked(true);
           } else {
-            showToast('Big Account eliminato definitivamente.');
+            showToast('Big Account eliminato definitivamente anche dal database.');
           }
         })
         .catch(() => {
@@ -279,7 +294,7 @@ export default function App() {
 
     const timer = window.setTimeout(executeFinalDeletion, Math.min(remainingMs, 2147483647));
     return () => window.clearTimeout(timer);
-  }, [cloudUser, deletionSchedule, user.nickname]);
+  }, [cloudUser, deletionSchedule]);
 
   const handleSignOutDevice = async () => {
     try {
@@ -294,16 +309,32 @@ export default function App() {
     openAuthModal('login');
   };
 
-  const handleSaveProfile = async (updated: Partial<UserProfile>) => {
+  const handleSaveProfile = async (
+    updated: Partial<UserProfile>,
+    confirmPasswordForEmailChange?: string
+  ) => {
     if (!cloudUser) {
       throw new Error('Devi accedere al tuo Big Account per salvare le modifiche.');
     }
-    const res = await saveCloudProfile(cloudUser.uid, updated, user.nickname);
+    const res = await saveCloudProfile(
+      cloudUser.uid,
+      updated,
+      user,
+      confirmPasswordForEmailChange
+    );
     if (res.emailChangeRequested) {
       showToast(`Link di verifica inviato a ${res.emailChangeRequested}.`);
     } else {
-      showToast('Profilo salvato nel database sicuro');
+      showToast('Profilo salvato e cifrato nel database');
     }
+  };
+
+  const handleUpdateEmailFromSheet = async (newEmail: string, password: string) => {
+    if (!cloudUser) {
+      throw new Error('Devi accedere al tuo Big Account.');
+    }
+    await saveCloudProfile(cloudUser.uid, { email: newEmail }, user, password);
+    showToast(`Link di verifica inviato al nuovo indirizzo ${newEmail}.`);
   };
 
   const handleRevokeProduct = async (productId: string) => {
@@ -324,6 +355,12 @@ export default function App() {
     showToast('Accesso alla piattaforma riattivato');
   };
 
+  const handleRenameDevice = async (deviceId: string, newName: string) => {
+    if (!cloudUser) return;
+    await renameCloudDevice(cloudUser.uid, deviceId, newName);
+    showToast(`Dispositivo rinominato in «${newName}»`);
+  };
+
   const handleConfirmRevokeSession = async () => {
     if (!cloudUser || !revokingSession) return;
     await revokeCloudDevice(cloudUser.uid, revokingSession.id);
@@ -341,7 +378,7 @@ export default function App() {
   const handleScheduleDeletion = async () => {
     if (!cloudUser) return;
     await scheduleCloudDeletion(cloudUser.uid);
-    showToast('Eliminazione programmata: hai 24 ore di tempo per cambiare idea.');
+    showToast('Eliminazione programmata: hai 12 ore di tempo per cambiare idea.');
   };
 
   const handleRemoveDeviceOnly = async () => {
@@ -360,19 +397,6 @@ export default function App() {
     // Le sottoscrizioni in tempo reale aggiornano passkey e domande automaticamente
   };
 
-  const exitAdminRoute = () => {
-    setIsAdminRoute(false);
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('admin');
-      if (url.hash.startsWith('#/admin')) {
-        url.hash = '';
-      }
-      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
-    }
-  };
-
-  // Calcolo della tile attualmente espansa verso il centro
   const activeMorph: ActiveTileMorph = isEditProfileOpen
     ? 'morph-profile'
     : isSecuritySheetOpen
@@ -398,13 +422,21 @@ export default function App() {
     }
   };
 
-  const handleResendVerification = async () => {
-    try {
-      await resendBigEmailVerification();
-      showToast('Email di verifica inviata! Controlla la tua casella.');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Impossibile inviare la verifica.');
+  const exitAdminRoute = () => {
+    setIsAdminRoute(false);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('admin');
+      if (url.hash.startsWith('#/admin')) {
+        url.hash = '';
+      }
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
     }
+  };
+
+  const handleResendVerification = async (password: string) => {
+    await resendBigEmailVerificationWithPassword(password);
+    showToast('Email di verifica inviata! Controlla la tua casella.');
   };
 
   const handleRefreshVerification = async () => {
@@ -416,6 +448,16 @@ export default function App() {
       showToast('Verifica non ancora completata: clicca il link nella mail.');
     }
   };
+
+  const vaultNeedsUnlock = Boolean(
+    cloudUser && user.vaultState === 'needs_password_or_recovery'
+  );
+
+  const deletionExpiredPendingReauth = Boolean(
+    deletionSchedule &&
+      (deletionSchedule.status === 'executed' ||
+        new Date(deletionSchedule.effectiveAt).getTime() <= Date.now())
+  );
 
   return (
     <MotionConfig reducedMotion="user">
@@ -573,6 +615,7 @@ export default function App() {
             isOpen={isDevicesSheetOpen}
             sessions={sessions}
             onClose={() => setIsDevicesSheetOpen(false)}
+            onRenameDevice={handleRenameDevice}
             onRevokeSession={sess => setRevokingSession(sess)}
             onDisconnectAll={() => setIsDisconnectAllOpen(true)}
           />
@@ -582,9 +625,9 @@ export default function App() {
             user={user}
             isCloudAuthenticated={Boolean(cloudUser)}
             onResendVerification={handleResendVerification}
+            onUpdateEmail={handleUpdateEmailFromSheet}
             onRefreshVerification={handleRefreshVerification}
             onClose={() => setIsEmailSheetOpen(false)}
-            onEditEmail={() => setIsEditProfileOpen(true)}
           />
 
           <ProductDataModal
@@ -665,23 +708,29 @@ export default function App() {
           <ReauthModal
             user={user}
             passkeys={passkeys}
+            questions={questions}
             isCloudAuthenticated={Boolean(cloudUser)}
             uid={cloudUser?.uid}
-            isOpen={isLocked}
-            requiresPasswordOnly={Boolean(
-              deletionSchedule &&
-                (deletionSchedule.status === 'executed' ||
-                  new Date(deletionSchedule.effectiveAt).getTime() <= Date.now())
-            )}
+            isOpen={isLocked || vaultNeedsUnlock}
+            requiresPasswordOnly={deletionExpiredPendingReauth}
+            vaultNeedsUnlock={vaultNeedsUnlock}
+            onVaultUnlocked={unlocked => {
+              setUser(unlocked);
+              setDeviceAccounts(getDeviceBoundAccounts());
+            }}
             onSuccess={() => {
               setIsLocked(false);
-              if (deletionSchedule && (deletionSchedule.status === 'executed' || new Date(deletionSchedule.effectiveAt).getTime() <= Date.now()) && cloudUser) {
-                finalizeExpiredCloudDeletion(cloudUser, user.nickname)
+              if (deletionExpiredPendingReauth && cloudUser) {
+                finalizeExpiredCloudDeletion(cloudUser)
                   .then(() => showToast('Big Account eliminato definitivamente anche dal database.'))
                   .catch(() => undefined);
                 return;
               }
-              showToast(`Bentornato, ${user.firstName}!`);
+              showToast(
+                vaultNeedsUnlock
+                  ? 'Profilo cifrato decifrato con successo!'
+                  : `Bentornato, ${user.firstName}!`
+              );
             }}
             onSwitchAccountRequest={() => openAuthModal('login')}
           />

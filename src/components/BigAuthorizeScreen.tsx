@@ -350,7 +350,7 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
                 <div className="min-w-0">
                   <p className="text-[11px] text-slate-500 dark:text-[#9AA5B7]">Accesso come:</p>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                    {user.nickname || `${user.firstName} ${user.lastName}`}
+                    {`${user.firstName} ${user.lastName}`.trim() || 'Utente Big'}
                   </p>
                   <p className="text-[11px] font-mono text-slate-500 dark:text-[#9AA5B7] truncate">
                     ID Big: {user.id.slice(0, 14)}…
@@ -380,7 +380,7 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       <span>
                         Nome visualizzato:{' '}
-                        <strong>{user.nickname || user.firstName}</strong>
+                        <strong>{user.firstName}</strong>
                       </span>
                     </li>
                   )}

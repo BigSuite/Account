@@ -49,13 +49,6 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'dark', label: 'Scura', icon: <Moon className="w-3.5 h-3.5" /> },
 ];
 
-const MENU_SPRING = {
-  type: 'spring' as const,
-  stiffness: 340,
-  damping: 30,
-  mass: 0.85,
-};
-
 const FRIENDLY_QUOTES: string[] = [
   'Una sola chiave per tutto il mondo Big: così puoi finalmente dire addio a «Password123!».',
   'Ricordare trenta password diverse non è uno sport olimpico. Qui te ne basta una fatta bene.',
@@ -84,7 +77,6 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
   const [birthDate, setBirthDate] = useState('2002-05-15');
   const [isBirthDateValid, setIsBirthDateValid] = useState(true);
   const [gender, setGender] = useState('Preferisco non specificare');
-  const [nickname, setNickname] = useState('');
 
   const [error, setError] = useState('');
   const [isProviderDisabled, setIsProviderDisabled] = useState(false);
@@ -141,6 +133,8 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
 
   const switchView = (next: WelcomeView, prefillEmail?: string) => {
     setView(next);
+    setPassword('');
+    setShowPassword(false);
     setError('');
     setIsProviderDisabled(false);
     setIsPasskeyIframeBlocked(false);
@@ -173,19 +167,26 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
     }
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
 
-    if (!email.trim() || !password) {
-      setError('Inserisci la tua email di recupero e la password del Big Account.');
+    const fd = new FormData(e.currentTarget);
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+    const submittedPassword = String(fd.get('password') ?? password);
+
+    if (submittedEmail !== email) setEmail(submittedEmail);
+    if (submittedPassword !== password) setPassword(submittedPassword);
+
+    if (!submittedEmail || !submittedPassword) {
+      setError('Inserisci la tua email e la password del Big Account.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      await signInBigAccountWithFirebase(email, password);
+      await signInBigAccountWithFirebase(submittedEmail, submittedPassword);
       onSuccess('Bentornato nel tuo Big Account!');
     } catch (err) {
       const mapped = mapFirebaseAuthError(err);
@@ -196,12 +197,18 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
     }
   };
 
-  const handleRegister = async (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
 
-    if (!firstName.trim() || !lastName.trim() || !email.trim() || !password) {
+    const fd = new FormData(e.currentTarget);
+    const submittedFirstName = String(fd.get('firstName') ?? firstName).trim();
+    const submittedLastName = String(fd.get('lastName') ?? lastName).trim();
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+    const submittedPassword = String(fd.get('password') ?? password);
+
+    if (!submittedFirstName || !submittedLastName || !submittedEmail || !submittedPassword) {
       setError('Compila tutti i campi obbligatori.');
       return;
     }
@@ -209,11 +216,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
       setError('Inserisci una data di nascita valida (almeno 14 anni compiuti).');
       return;
     }
-    if (nickname.trim() && /\s/.test(nickname.trim())) {
-      setError('Il nickname non può contenere spazi.');
-      return;
-    }
-    if (password.length < 8) {
+    if (submittedPassword.length < 8) {
       setError('La password deve contenere almeno 8 caratteri.');
       return;
     }
@@ -221,13 +224,12 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
     setIsSubmitting(true);
     try {
       await registerBigAccountWithFirebase({
-        firstName,
-        lastName,
-        email,
-        password,
+        firstName: submittedFirstName,
+        lastName: submittedLastName,
+        email: submittedEmail,
+        password: submittedPassword,
         birthDate,
         gender,
-        nickname: nickname.trim() || undefined,
       });
       onSuccess('Big Account creato! Abbiamo inviato una verifica alla tua email di recupero.');
     } catch (err) {
@@ -239,20 +241,23 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
     }
   };
 
-  const handleSendRecovery = async (e: React.FormEvent) => {
+  const handleSendRecovery = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     setError('');
     setIsProviderDisabled(false);
     setRecoverySent(false);
 
-    if (!email.trim()) {
+    const fd = new FormData(e.currentTarget);
+    const submittedEmail = String(fd.get('email') ?? email).trim();
+
+    if (!submittedEmail) {
       setError('Inserisci l’email di recupero associata al tuo Big Account.');
       return;
     }
 
     setIsSubmitting(true);
     try {
-      await sendBigAccountRecoveryEmail(email);
+      await sendBigAccountRecoveryEmail(submittedEmail);
       setRecoverySent(true);
     } catch (err) {
       const mapped = mapFirebaseAuthError(err);
@@ -265,44 +270,55 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
 
   return (
     <div className="min-h-screen big-canvas flex flex-col">
-      {/* Barra superiore discreta con il selettore tema (4 palline 2x2) in alto a destra */}
+      {/* Barra superiore discreta con il selettore tema (4 palline 2x2) ad animazione GPU fluida */}
       <div className="relative z-40 px-4 sm:px-6 pt-4 flex items-center justify-end">
         <div className="relative w-11 h-11">
-          <AnimatePresence initial={false}>
-            {!isThemeMenuOpen ? (
-              <motion.button
-                key="welcome-options-trigger"
-                type="button"
-                layoutId="big-welcome-options-morph"
-                transition={MENU_SPRING}
-                style={{ borderRadius: 9999 }}
-                onClick={() => setIsThemeMenuOpen(true)}
-                className="w-11 h-11 bg-slate-900/[0.08] hover:bg-slate-900/[0.14] dark:bg-white/[0.11] dark:hover:bg-white/[0.18] active:scale-95 border border-slate-900/[0.08] dark:border-white/[0.1] text-[#141923] dark:text-[#E6ECF5] backdrop-blur-md flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
-                aria-label="Opzioni aspetto"
-                aria-expanded={false}
-              >
-                <FourDotsIcon className="w-5 h-5" />
-              </motion.button>
-            ) : (
-              <React.Fragment key="welcome-options-open">
+          <button
+            type="button"
+            onClick={() => setIsThemeMenuOpen(prev => !prev)}
+            className="relative z-50 w-11 h-11 rounded-full bg-slate-900/[0.08] hover:bg-slate-900/[0.14] dark:bg-white/[0.11] dark:hover:bg-white/[0.18] active:scale-95 border border-slate-900/[0.08] dark:border-white/[0.1] text-[#141923] dark:text-[#E6ECF5] backdrop-blur-md flex items-center justify-center transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
+            aria-label={isThemeMenuOpen ? 'Chiudi menù aspetto' : 'Opzioni aspetto'}
+            aria-expanded={isThemeMenuOpen}
+          >
+            <span
+              className={`transition-all duration-200 ${
+                isThemeMenuOpen ? 'opacity-0 scale-75 rotate-45 absolute' : 'opacity-100 scale-100 rotate-0'
+              }`}
+            >
+              <FourDotsIcon className="w-5 h-5" />
+            </span>
+            <span
+              className={`transition-all duration-200 ${
+                isThemeMenuOpen ? 'opacity-100 scale-100 rotate-0' : 'opacity-0 scale-75 -rotate-45 absolute'
+              }`}
+            >
+              <ChevronUp className="w-5 h-5" />
+            </span>
+          </button>
+
+          <AnimatePresence>
+            {isThemeMenuOpen && (
+              <>
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16 }}
+                  transition={{ duration: 0.14 }}
                   className="fixed inset-0 z-40"
                   onClick={() => setIsThemeMenuOpen(false)}
                   aria-hidden="true"
                 />
                 <motion.div
-                  layoutId="big-welcome-options-morph"
-                  transition={MENU_SPRING}
-                  style={{ borderRadius: 24 }}
-                  className="absolute right-0 top-0 w-76 max-w-[calc(100vw-2rem)] big-menu-glass p-3.5 z-50 origin-top-right overflow-hidden"
+                  initial={{ opacity: 0, scale: 0.88, y: -6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.9, y: -4 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ transformOrigin: 'calc(100% - 22px) 22px', willChange: 'transform, opacity' }}
+                  className="absolute right-0 top-0 w-76 max-w-[calc(100vw-2rem)] big-menu-glass rounded-[24px] p-3.5 z-45 overflow-hidden"
                   role="menu"
                   aria-label="Opzioni aspetto Big Account"
                 >
-                  <div className="flex items-center justify-between pl-1 mb-2.5">
+                  <div className="flex items-center justify-between pl-1 pr-11 mb-2.5 min-h-[36px]">
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-medium text-slate-600 dark:text-[#B8C2D1]">
                         Aspetto
@@ -311,15 +327,6 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                         {THEME_OPTIONS[sliderIndex]?.label}
                       </span>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setIsThemeMenuOpen(false)}
-                      className="w-9 h-9 rounded-full bg-slate-900/[0.07] hover:bg-slate-900/[0.13] dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[#141923] dark:text-white flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
-                      aria-label="Chiudi menù aspetto"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
                   </div>
 
                   <div className="relative rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.08] p-1 border border-slate-900/[0.06] dark:border-white/[0.08]">
@@ -340,7 +347,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                             {isActive && (
                               <motion.div
                                 layoutId="welcome-theme-slider-thumb"
-                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                                 className="absolute inset-0 rounded-xl bg-white dark:bg-[#0066FF] shadow-sm -z-10"
                               />
                             )}
@@ -366,7 +373,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                     />
                   </div>
                 </motion.div>
-              </React.Fragment>
+              </>
             )}
           </AnimatePresence>
         </div>
@@ -604,22 +611,31 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
               </div>
 
               {view === 'login' && (
-                <form onSubmit={handleLogin} className="mt-4 space-y-4">
+                <form key="welcome-login-form" onSubmit={handleLogin} className="mt-4 space-y-4">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       Bentornato!
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
-                      Inserisci email di recupero e password per aprire la tua dashboard personale.
+                      Inserisci email e password per aprire la tua dashboard personale.
                     </p>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                    <label
+                      htmlFor="welcome-login-email"
+                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                    >
                       Email di accesso / recupero
                     </label>
                     <input
+                      id="welcome-login-email"
+                      name="email"
                       type="email"
+                      autoComplete="username"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       value={email}
                       onChange={e => setEmail(e.target.value)}
@@ -630,7 +646,10 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
 
                   <div>
                     <div className="flex items-center justify-between mb-1">
-                      <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2]">
+                      <label
+                        htmlFor="welcome-login-password"
+                        className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2]"
+                      >
                         Password
                       </label>
                       <button
@@ -643,7 +662,10 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                     </div>
                     <div className="relative">
                       <input
+                        id="welcome-login-password"
+                        name="password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="current-password"
                         required
                         value={password}
                         onChange={e => setPassword(e.target.value)}
@@ -713,23 +735,29 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
               )}
 
               {view === 'register' && (
-                <form onSubmit={handleRegister} className="mt-4 space-y-3.5">
+                <form key="welcome-register-form" onSubmit={handleRegister} className="mt-4 space-y-3.5">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 dark:text-white">
                       Crea il tuo Big Account
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
-                      Pronto a entrare nell’ecosistema? La tua email serve solo per sicurezza e recupero.
+                      I tuoi dati personali vengono cifrati prima di essere salvati nel database.
                     </p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <div>
-                      <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                      <label
+                        htmlFor="welcome-register-firstname"
+                        className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                      >
                         Nome <span className="text-[#C7353F]">*</span>
                       </label>
                       <input
+                        id="welcome-register-firstname"
+                        name="firstName"
                         type="text"
+                        autoComplete="given-name"
                         required
                         value={firstName}
                         onChange={e => setFirstName(e.target.value)}
@@ -738,11 +766,17 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                      <label
+                        htmlFor="welcome-register-lastname"
+                        className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                      >
                         Cognome <span className="text-[#C7353F]">*</span>
                       </label>
                       <input
+                        id="welcome-register-lastname"
+                        name="lastName"
                         type="text"
+                        autoComplete="family-name"
                         required
                         value={lastName}
                         onChange={e => setLastName(e.target.value)}
@@ -753,11 +787,20 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                    <label
+                      htmlFor="welcome-register-email"
+                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                    >
                       Email per recupero account <span className="text-[#C7353F]">*</span>
                     </label>
                     <input
+                      id="welcome-register-email"
+                      name="email"
                       type="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       value={email}
                       onChange={e => setEmail(e.target.value)}
@@ -771,12 +814,18 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                    <label
+                      htmlFor="welcome-register-password"
+                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                    >
                       Password <span className="text-[#C7353F]">*</span>
                     </label>
                     <div className="relative">
                       <input
+                        id="welcome-register-password"
+                        name="password"
                         type={showPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
                         required
                         value={password}
                         onChange={e => setPassword(e.target.value)}
@@ -813,34 +862,25 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                     }}
                   />
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
-                        Nickname <span className="font-normal text-slate-500">(opzionale)</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={nickname}
-                        onChange={e => setNickname(e.target.value)}
-                        placeholder="Mario_99"
-                        className="w-full px-3 py-2 text-sm bg-white/80 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
-                        Genere
-                      </label>
-                      <select
-                        value={gender}
-                        onChange={e => setGender(e.target.value)}
-                        className="w-full px-2.5 py-2 text-sm bg-white/80 dark:bg-[#192338] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-                      >
-                        <option value="Preferisco non specificare">Non specificato</option>
-                        <option value="Femminile">Femminile</option>
-                        <option value="Maschile">Maschile</option>
-                        <option value="Non binario">Non binario</option>
-                      </select>
-                    </div>
+                  <div>
+                    <label
+                      htmlFor="welcome-register-gender"
+                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                    >
+                      Genere
+                    </label>
+                    <select
+                      id="welcome-register-gender"
+                      name="gender"
+                      value={gender}
+                      onChange={e => setGender(e.target.value)}
+                      className="w-full px-3 py-2 text-sm bg-white/80 dark:bg-[#192338] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+                    >
+                      <option value="Preferisco non specificare">Preferisco non specificare</option>
+                      <option value="Femminile">Femminile</option>
+                      <option value="Maschile">Maschile</option>
+                      <option value="Non binario">Non binario</option>
+                    </select>
                   </div>
 
                   {error && (
@@ -868,7 +908,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
               )}
 
               {view === 'recovery' && (
-                <form onSubmit={handleSendRecovery} className="mt-4 space-y-4">
+                <form key="welcome-recovery-form" onSubmit={handleSendRecovery} className="mt-4 space-y-4">
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-[#0066FF]/12 flex items-center justify-center text-[#0066FF] dark:text-[#7EB2FF]">
                       <KeyRound className="w-5 h-5" />
@@ -884,11 +924,20 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
+                    <label
+                      htmlFor="welcome-recovery-email"
+                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
+                    >
                       Email di recupero registrata
                     </label>
                     <input
+                      id="welcome-recovery-email"
+                      name="email"
                       type="email"
+                      autoComplete="email"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       required
                       value={email}
                       onChange={e => setEmail(e.target.value)}

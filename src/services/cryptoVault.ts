@@ -1,0 +1,212 @@
+/**
+ * Big Account — Zero-Knowledge Client-Side Encryption Vault (AES-GCM-256 + PBKDF2-SHA256)
+ * Tutti i dati personali salvati su Firestore vengono cifrati sul dispositivo prima dell'invio,
+ * così chiunque acceda al database o alla Console Firebase vede solo dati cifrati illeggibili.
+ */
+
+export interface EncryptedPiiPayload {
+  firstName: string;
+  lastName: string;
+  email: string;
+  birthDate: string;
+  gender: string;
+  avatarUrl?: string;
+}
+
+export interface EncryptedProfileEnvelope {
+  vaultVersion: 1;
+  iv: string;
+  ciphertext: string;
+  wrappedDek: string;
+  wrapIv: string;
+  keySalt: string;
+  recoveryWrappedDek?: string;
+  recoveryWrapIv?: string;
+  recoverySalt?: string;
+}
+
+const ACTIVE_DEK_STORAGE_PREFIX = 'big_vault_active_dek_v1_';
+const PBKDF2_ITERATIONS = 150000;
+
+function toBase64Url(buf: ArrayBuffer | Uint8Array): string {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(b64url: string): Uint8Array {
+  const normalized = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  const binary = atob(normalized + pad);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function toExactBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+export function generateRandomDek(): Uint8Array {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return bytes;
+}
+
+async function deriveKekFromSecret(secret: string, salt: Uint8Array, normalize = false): Promise<CryptoKey> {
+  const effectiveSecret = normalize ? secret.trim().toLowerCase() : secret;
+  const enc = new TextEncoder().encode(effectiveSecret);
+  const material = await crypto.subtle.importKey('raw', toExactBuffer(enc), 'PBKDF2', false, [
+    'deriveKey',
+  ]);
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(salt),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function importDekAsAesKey(dekBytes: Uint8Array): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', toExactBuffer(dekBytes), { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+}
+
+export async function wrapDekWithSecret(
+  dekBytes: Uint8Array,
+  secret: string,
+  normalizeSecret = false
+): Promise<{ wrappedDek: string; wrapIv: string; keySalt: string }> {
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+
+  const kek = await deriveKekFromSecret(secret, salt, normalizeSecret);
+  const wrapped = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    kek,
+    toExactBuffer(dekBytes)
+  );
+
+  return {
+    wrappedDek: toBase64Url(wrapped),
+    wrapIv: toBase64Url(iv),
+    keySalt: toBase64Url(salt),
+  };
+}
+
+export async function unwrapDekWithSecret(
+  secret: string,
+  wrappedDekB64: string,
+  wrapIvB64: string,
+  keySaltB64: string,
+  normalizeSecret = false
+): Promise<Uint8Array> {
+  const salt = fromBase64Url(keySaltB64);
+  const iv = fromBase64Url(wrapIvB64);
+  const wrapped = fromBase64Url(wrappedDekB64);
+
+  const kek = await deriveKekFromSecret(secret, salt, normalizeSecret);
+  const rawDek = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    kek,
+    toExactBuffer(wrapped)
+  );
+  return new Uint8Array(rawDek);
+}
+
+export async function encryptProfileWithDek(
+  dekBytes: Uint8Array,
+  payload: EncryptedPiiPayload
+): Promise<{ iv: string; ciphertext: string }> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const key = await importDekAsAesKey(dekBytes);
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    key,
+    toExactBuffer(encoded)
+  );
+  return {
+    iv: toBase64Url(iv),
+    ciphertext: toBase64Url(ciphertext),
+  };
+}
+
+export async function decryptProfileWithDek(
+  dekBytes: Uint8Array,
+  ivB64: string,
+  ciphertextB64: string
+): Promise<EncryptedPiiPayload> {
+  const key = await importDekAsAesKey(dekBytes);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(fromBase64Url(ivB64)) },
+    key,
+    toExactBuffer(fromBase64Url(ciphertextB64))
+  );
+  const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as Partial<EncryptedPiiPayload>;
+  return {
+    firstName: String(parsed.firstName || 'Utente'),
+    lastName: String(parsed.lastName || 'Big'),
+    email: String(parsed.email || ''),
+    birthDate: String(parsed.birthDate || '2000-01-01'),
+    gender: String(parsed.gender || 'Preferisco non specificare'),
+    ...(typeof parsed.avatarUrl === 'string' && parsed.avatarUrl ? { avatarUrl: parsed.avatarUrl } : {}),
+  };
+}
+
+export function cacheActiveDekForUser(uid: string, dekBytes: Uint8Array): void {
+  if (typeof window === 'undefined' || !uid) return;
+  try {
+    localStorage.setItem(`${ACTIVE_DEK_STORAGE_PREFIX}${uid}`, toBase64Url(dekBytes));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getCachedDekForUser(uid: string): Uint8Array | null {
+  if (typeof window === 'undefined' || !uid) return null;
+  try {
+    const raw = localStorage.getItem(`${ACTIVE_DEK_STORAGE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const bytes = fromBase64Url(raw);
+    return bytes.byteLength === 32 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedDekForUser(uid?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (uid) {
+      localStorage.removeItem(`${ACTIVE_DEK_STORAGE_PREFIX}${uid}`);
+      return;
+    }
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(ACTIVE_DEK_STORAGE_PREFIX)) keys.push(k);
+    }
+    keys.forEach(k => localStorage.removeItem(k));
+  } catch {
+    // Ignore storage error
+  }
+}

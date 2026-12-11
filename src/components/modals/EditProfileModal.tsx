@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { X, Check, AlertCircle, Camera, Trash2 } from 'lucide-react';
+import { X, Check, AlertCircle, Camera, Trash2, Lock } from 'lucide-react';
 import { UserProfile } from '../../types/account';
 import { resizeImageFileToDataUrl } from '../../services/bigEcosystemService';
 import { validateMinimumAge } from '../../services/firebaseAccountSync';
@@ -11,7 +11,10 @@ interface EditProfileModalProps {
   isOpen: boolean;
   isCloudAuthenticated: boolean;
   onClose: () => void;
-  onSave: (updated: Partial<UserProfile>) => Promise<void> | void;
+  onSave: (
+    updated: Partial<UserProfile>,
+    confirmPasswordForEmailChange?: string
+  ) => Promise<void> | void;
 }
 
 export const EditProfileModal: React.FC<EditProfileModalProps> = ({
@@ -24,10 +27,10 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   const [firstName, setFirstName] = useState(user.firstName);
   const [lastName, setLastName] = useState(user.lastName);
   const [email, setEmail] = useState(user.email);
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [birthDate, setBirthDate] = useState(user.birthDate);
   const [isBirthDateValid, setIsBirthDateValid] = useState(true);
   const [gender, setGender] = useState(user.gender);
-  const [nickname, setNickname] = useState(user.nickname || '');
   const [avatarUrl, setAvatarUrl] = useState<string | undefined>(user.avatarUrl);
   const [formError, setFormError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
@@ -39,19 +42,26 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       setFirstName(user.firstName);
       setLastName(user.lastName);
       setEmail(user.email);
+      setConfirmPassword('');
       setBirthDate(user.birthDate);
       setIsBirthDateValid(true);
       setGender(user.gender);
-      setNickname(user.nickname || '');
       setAvatarUrl(user.avatarUrl);
       setFormError(null);
       setIsChangingEmail(false);
     }
   }, [isOpen, user]);
 
+  const emailChanged = isChangingEmail && email.trim() !== user.email.trim();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (!firstName.trim() || !lastName.trim()) {
+      setFormError('Inserisci nome e cognome.');
+      return;
+    }
 
     if (!isBirthDateValid || !birthDate) {
       setFormError('Inserisci una data di nascita valida (almeno 14 anni).');
@@ -64,22 +74,24 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
       return;
     }
 
-    if (nickname.trim() && /\s/.test(nickname.trim())) {
-      setFormError('Il nickname non può contenere spazi.');
+    if (emailChanged && isCloudAuthenticated && !confirmPassword) {
+      setFormError('Inserisci la tua password attuale per confermare il cambio email.');
       return;
     }
 
     setIsSaving(true);
     try {
-      await onSave({
-        firstName: firstName.trim(),
-        lastName: lastName.trim(),
-        email: email.trim(),
-        birthDate,
-        gender,
-        nickname: nickname.trim() || undefined,
-        avatarUrl,
-      });
+      await onSave(
+        {
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          email: email.trim(),
+          birthDate,
+          gender,
+          avatarUrl,
+        },
+        emailChanged ? confirmPassword : undefined
+      );
       onClose();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Errore durante il salvataggio.');
@@ -110,7 +122,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             Modifica profilo
           </h3>
           <p className="text-xs text-slate-600 dark:text-[#A8B3C5]">
-            Aggiorna i tuoi dati di identificazione e accesso Big.
+            Tutti i dati personali sono cifrati prima del salvataggio nel cloud.
           </p>
         </div>
         <button
@@ -156,13 +168,25 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2]">
               Email di accesso e recupero <span className="text-[#C7353F]">*</span>
             </label>
-            {!isChangingEmail && (
+            {!isChangingEmail ? (
               <button
                 type="button"
                 onClick={() => setIsChangingEmail(true)}
                 className="text-xs text-[#0066FF] dark:text-[#7EB2FF] hover:underline font-medium"
               >
                 Cambia email
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setIsChangingEmail(false);
+                  setEmail(user.email);
+                  setConfirmPassword('');
+                }}
+                className="text-xs text-slate-500 dark:text-[#A8B3C5] hover:underline font-medium"
+              >
+                Annulla cambio
               </button>
             )}
           </div>
@@ -175,10 +199,10 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               </span>
             </div>
           ) : (
-            <div className="space-y-2 p-3 bg-[#0066FF]/[0.07] border border-[#0066FF]/25 rounded-xl">
+            <div className="space-y-2.5 p-3 bg-[#0066FF]/[0.07] border border-[#0066FF]/25 rounded-xl">
               <p className="text-xs text-slate-600 dark:text-[#B8C2D1]">
                 {isCloudAuthenticated
-                  ? 'Salvando le modifiche invieremo un link di conferma al nuovo indirizzo email prima di sostituire quello attuale.'
+                  ? 'Per sicurezza, conferma con la tua password attuale: invieremo un link di verifica al nuovo indirizzo email.'
                   : 'Inserisci il nuovo indirizzo email di recupero.'}
               </p>
               <input
@@ -189,6 +213,22 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
                 placeholder="nuovo-indirizzo@esempio.it"
                 className="w-full px-3 py-2 text-sm bg-white/90 dark:bg-white/[0.08] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-lg focus:outline-none focus:border-[#0066FF]"
               />
+              {isCloudAuthenticated && email.trim() !== user.email.trim() && (
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 dark:text-[#DCE4F2] mb-1 flex items-center gap-1">
+                    <Lock className="w-3 h-3 text-[#0066FF] dark:text-[#7EB2FF]" />
+                    <span>Password attuale per confermare il cambio</span>
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={confirmPassword}
+                    onChange={e => setConfirmPassword(e.target.value)}
+                    placeholder="Digita la tua password attuale"
+                    className="w-full px-3 py-2 text-sm bg-white/90 dark:bg-white/[0.08] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-lg focus:outline-none focus:border-[#0066FF]"
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -213,25 +253,11 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
             onChange={e => setGender(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF] bg-white/80 dark:bg-[#1E2532] text-slate-900 dark:text-white"
           >
-            <option value="Impostato">Non indicato</option>
+            <option value="Preferisco non specificare">Preferisco non specificare</option>
             <option value="Femminile">Femminile</option>
             <option value="Maschile">Maschile</option>
             <option value="Non binario">Non binario</option>
-            <option value="Preferisco non specificare">Preferisco non specificare</option>
           </select>
-        </div>
-
-        <div>
-          <label className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1">
-            Nickname <span className="text-slate-500 dark:text-[#A8B3C5] font-normal">(facoltativo)</span>
-          </label>
-          <input
-            type="text"
-            value={nickname}
-            onChange={e => setNickname(e.target.value)}
-            placeholder="es. Maria_R (tutti i caratteri tranne spazi)"
-            className="w-full px-3 py-2 text-sm bg-white/80 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-          />
         </div>
 
         {formError && (

@@ -10,9 +10,9 @@ export interface UserProfile {
   email: string;
   isEmailVerified: boolean;
   birthDate: string; // ISO date YYYY-MM-DD
-  gender: string; // Campo obbligatorio configurabile (dati dimostrativi)
-  nickname?: string;
+  gender: string;
   avatarUrl?: string;
+  vaultState?: 'unlocked' | 'needs_password_or_recovery' | 'needs_setup';
   createdAt: string;
   updatedAt: string;
 }
@@ -34,6 +34,7 @@ export interface ProductGrant {
 export interface DeviceSession {
   id: string;
   deviceName: string;
+  isCustomName?: boolean;
   deviceType: 'desktop' | 'mobile' | 'tablet' | 'browser';
   browser: string;
   operatingSystem: string;
@@ -65,8 +66,8 @@ export interface SecurityQuestion {
 
 export interface DeletionSchedule {
   scheduledAt: string;
-  effectiveAt: string; // exactly +24h
-  status: 'pending_24h' | 'cancelled' | 'executed';
+  effectiveAt: string; // +12h
+  status: 'pending_12h' | 'cancelled' | 'executed';
   notifiedServices: {
     serviceName: string;
     clientId: string;
@@ -81,15 +82,7 @@ export interface LocalDeviceAccount {
   displayName: string;
   avatarUrl?: string;
   lastActiveAt: string;
-  isCurrentSessionExpired: boolean; // Expired if > 14 days
-}
-
-export interface AuthState {
-  currentUser: UserProfile | null;
-  accountsOnDevice: LocalDeviceAccount[];
-  isLocked: boolean; // Richiede reautenticazione per accedere alla dashboard
-  sessionExpiresAt: string;
-  activeDeletionSchedule: DeletionSchedule | null;
+  isCurrentSessionExpired: boolean;
 }
 
 export type BigConnectScope = 'openid' | 'profile' | 'email';
@@ -115,4 +108,3 @@ export interface BigConnectAuthRequest {
   state: string;
   displayMode: 'redirect' | 'popup';
 }
-

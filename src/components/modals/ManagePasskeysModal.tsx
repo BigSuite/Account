@@ -11,7 +11,9 @@ import {
   Fingerprint,
   Sparkles,
   AlertTriangle,
+  Lock,
 } from 'lucide-react';
+import { detectDeviceMetadata } from '../../firebase';
 import { PasskeyCredential } from '../../types/account';
 import {
   createCloudPasskey,
@@ -56,6 +58,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
 }) => {
   const [envStatus, setEnvStatus] = useState<PasskeyEnvironmentStatus | null>(null);
   const [newPasskeyName, setNewPasskeyName] = useState('');
+  const [createPassword, setCreatePassword] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [isTesting, setIsTesting] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -64,11 +67,11 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
   const [errorMessage, setErrorMessage] = useState('');
   const [showOpenNewTabHint, setShowOpenNewTabHint] = useState(false);
 
-  // Stato attivazione Accesso Rapido 1-Tap hardware-sealed (WebAuthn PRF)
+  // Modulo fallback per passkey create su altri dispositivi / sessioni precedenti senza 1-Tap locale
   const [bindingPasskey, setBindingPasskey] = useState<PasskeyCredential | null>(null);
   const [bindPassword, setBindPassword] = useState('');
   const [isBinding, setIsBinding] = useState(false);
-  const [vaultVersion, setVaultVersion] = useState(0);
+  const [, setVaultVersion] = useState(0);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -77,6 +80,8 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
     setShowOpenNewTabHint(false);
     setBindingPasskey(null);
     setBindPassword('');
+    setCreatePassword('');
+    setNewPasskeyName(detectDeviceMetadata().deviceName);
     diagnosePasskeySupport()
       .then(setEnvStatus)
       .catch(() => setEnvStatus(null));
@@ -86,7 +91,8 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
   const hasQuickLoginForCred = (credentialId: string) =>
     localQuickEntries.some(e => e.credentialId === credentialId);
 
-  const handleCreatePasskey = async () => {
+  const handleCreatePasskey = async (e: React.FormEvent) => {
+    e.preventDefault();
     setIsAdding(true);
     setStatusMessage('');
     setErrorMessage('');
@@ -96,7 +102,14 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       if (!isCloudAuthenticated || !uid) {
         throw new Error('Accedi prima al tuo Big Account per registrare una passkey.');
       }
+      if (!createPassword) {
+        throw new Error('Inserisci la tua password attuale prima di configurare la passkey.');
+      }
 
+      // 1. Verifica della password attuale prima di invocare il sensore biometrico WebAuthn
+      await verifyCurrentPasswordForSensitiveAction(createPassword);
+
+      // 2. Creazione passkey WebAuthn (con richiesta estensione PRF immediata per 1-Tap)
       const registered = await createWebAuthnPasskey({
         uid,
         email: userEmail || 'utente@big-account.it',
@@ -104,7 +117,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
         existingPasskeys: passkeys,
       });
 
-      const finalName = newPasskeyName.trim() || 'Dispositivo attuale';
+      const finalName = newPasskeyName.trim() || detectDeviceMetadata().deviceName || 'Dispositivo attuale';
       const savedCred = await createCloudPasskey(uid, {
         name: finalName,
         credentialId: registered.credentialId,
@@ -113,23 +126,52 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
         transports: registered.transports,
       });
 
-      setNewPasskeyName('');
-      setStatusMessage(
-        'Passkey registrata! Ora puoi usarla per accedere rapidamente e verificare la tua identità.'
-      );
-      if (registered.prfEnabled && userEmail) {
-        setBindingPasskey(savedCred);
+      // 3. Attivazione immediata dell'accesso rapido 1-Tap nello stesso passaggio
+      let oneTapActivated = false;
+      let oneTapUnsupported = false;
+      if (userEmail) {
+        try {
+          await enrollPasskeyQuickLoginWithPrf({
+            uid,
+            email: userEmail,
+            displayName: userDisplayName || userEmail,
+            passkey: savedCred,
+            password: createPassword,
+            preComputedPrf:
+              registered.prfFirstResult && registered.prfSalt
+                ? { first: registered.prfFirstResult, salt: registered.prfSalt }
+                : undefined,
+          });
+          oneTapActivated = true;
+          setVaultVersion(v => v + 1);
+        } catch (prfErr) {
+          if (prfErr instanceof PasskeyError && prfErr.code === 'prf_unsupported') {
+            oneTapUnsupported = true;
+          }
+        }
+      }
+
+      setCreatePassword('');
+      setNewPasskeyName(detectDeviceMetadata().deviceName);
+
+      if (oneTapActivated) {
+        setStatusMessage(
+          'Passkey creata e accesso rapido 1-Tap attivato su questo dispositivo!'
+        );
+      } else if (oneTapUnsupported) {
+        setStatusMessage(
+          'Passkey registrata! Su questo browser o autenticatore l’accesso rapido 1-Tap da disconnesso non è supportato dal sensore, ma la passkey resta attiva per le conferme di sicurezza.'
+        );
+      } else {
+        setStatusMessage('Passkey registrata con successo sul tuo Big Account.');
       }
       onRefresh();
     } catch (err) {
       if (err instanceof PasskeyError && err.code === 'iframe_blocked') {
         setShowOpenNewTabHint(true);
       }
-      setErrorMessage(
-        err instanceof Error
-          ? err.message
-          : 'Impossibile completare la registrazione della passkey.'
-      );
+      const mapped = mapFirebaseAuthError(err);
+      setErrorMessage(mapped.message);
     } finally {
       setIsAdding(false);
     }
@@ -184,7 +226,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       setBindingPasskey(null);
       setVaultVersion(v => v + 1);
       setStatusMessage(
-        'Accesso rapido 1-Tap attivato su questo dispositivo! Al prossimo login potrai entrare direttamente con la tua Passkey.'
+        'Accesso rapido 1-Tap attivato su questo dispositivo!'
       );
     } catch (err) {
       if (err instanceof PasskeyError && err.code === 'iframe_blocked') {
@@ -245,7 +287,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
               Gestione Passkey
             </h3>
             <p className="text-xs text-slate-600 dark:text-[#A8B3C5]">
-              Impronta digitale, riconoscimento del volto o sblocco del dispositivo
+              Impronta digitale, riconoscimento del volto e accesso rapido 1-Tap
             </p>
           </div>
         </div>
@@ -269,7 +311,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                 Stai usando Big Account in una finestra incorporata
               </p>
               <p className="leading-relaxed opacity-90">
-                Per motivi di sicurezza del browser, i sensori biometrici e le passkey sono spesso bloccati nelle finestre incorporate. Apri Big Account in una scheda indipendente per usarle senza blocchi.
+                I sensori biometrici sono spesso bloccati dentro le anteprime incorporate. Apri Big Account in una scheda indipendente per configurare e usare la passkey senza blocchi.
               </p>
             </div>
           </div>
@@ -290,15 +332,15 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       <div className="my-4 p-3.5 bg-[#0066FF]/[0.08] border border-[#0066FF]/20 rounded-xl text-xs space-y-1">
         <div className="flex items-center gap-1.5 font-semibold text-[#0066FF] dark:text-[#7EB2FF]">
           <ShieldCheck className="w-4 h-4" />
-          <span>Accesso rapido e sicuro</span>
+          <span>Accesso rapido 1-Tap automatico</span>
         </div>
         <p className="text-slate-700 dark:text-[#DCE4F2] leading-relaxed">
-          Sblocca il tuo Big Account con impronta digitale, riconoscimento del volto o blocco schermo del tuo dispositivo, senza dover ricordare password lunghe.
+          Conferma la tua password attuale per creare la passkey e attivare subito l’accesso rapido 1-Tap con impronta, viso o PIN di sistema.
         </p>
       </div>
 
       {statusMessage && (
-        <div className="mb-4 p-2.5 bg-emerald-500/12 border border-emerald-500/25 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs flex items-start gap-2">
+        <div className="mb-4 p-3 bg-emerald-500/12 border border-emerald-500/25 text-emerald-800 dark:text-emerald-300 rounded-xl text-xs flex items-start gap-2">
           <Check className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{statusMessage}</span>
         </div>
@@ -310,7 +352,57 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
         </div>
       )}
 
-      <div className="space-y-3">
+      <form
+        onSubmit={handleCreatePasskey}
+        className="p-4 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/10 dark:border-white/10 space-y-3"
+      >
+        <h4 className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] flex items-center gap-1.5">
+          <Plus className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
+          <span>Nuova passkey su questo dispositivo</span>
+        </h4>
+
+        <div className="space-y-2.5">
+          <div>
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-[#A8B3C5] mb-1">
+              Nome dispositivo
+            </label>
+            <input
+              type="text"
+              value={newPasskeyName}
+              onChange={e => setNewPasskeyName(e.target.value)}
+              placeholder="Es. Telefono o Laptop personale"
+              className="w-full px-3 py-2 text-sm bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+            />
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-slate-600 dark:text-[#A8B3C5] mb-1 flex items-center gap-1">
+              <Lock className="w-3 h-3 text-[#0066FF] dark:text-[#7EB2FF]" />
+              <span>Conferma password attuale (richiesta per sicurezza)</span>
+            </label>
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              value={createPassword}
+              onChange={e => setCreatePassword(e.target.value)}
+              placeholder="Inserisci la tua password attuale"
+              className="w-full px-3 py-2 text-sm bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+            />
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={isAdding}
+          className="w-full min-h-[44px] bg-[#0066FF] text-white hover:bg-blue-600 px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+        >
+          <Fingerprint className="w-4 h-4" />
+          <span>{isAdding ? 'Configurazione in corso...' : 'Crea passkey e attiva accesso 1-Tap'}</span>
+        </button>
+      </form>
+
+      <div className="mt-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
           <h4 className="text-xs font-semibold text-slate-600 dark:text-[#A8B3C5]">
             Passkey configurate ({passkeys.length})
@@ -406,7 +498,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                       {hasQuick ? (
                         <>
                           <span className="text-[11px] text-slate-600 dark:text-[#A8B3C5]">
-                            Accesso con impronta/viso attivo su questo browser
+                            Accesso 1-Tap attivo su questo browser
                           </span>
                           <button
                             type="button"
@@ -423,7 +515,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                       ) : (
                         <>
                           <span className="text-[11px] text-slate-600 dark:text-[#A8B3C5]">
-                            Vuoi accedere dalla schermata iniziale con questa passkey?
+                            Collega 1-Tap anche su questo browser:
                           </span>
                           <button
                             type="button"
@@ -435,7 +527,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                             className="text-[11px] font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline inline-flex items-center gap-1 shrink-0"
                           >
                             <Sparkles className="w-3 h-3" />
-                            <span>Abilita accesso 1-Tap</span>
+                            <span>Attiva 1-Tap</span>
                           </button>
                         </>
                       )}
@@ -448,7 +540,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
         )}
       </div>
 
-      {/* Modulo opzionale per collegare accesso 1-Tap crittografato da hardware PRF */}
+      {/* Modulo fallback rapido per passkey create altrove senza 1-Tap su questo browser */}
       {bindingPasskey && isCloudAuthenticated && (
         <form
           onSubmit={handleBindQuickLogin}
@@ -457,7 +549,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
           <div className="flex items-center justify-between">
             <p className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
               <Fingerprint className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
-              <span>Abilita accesso 1-Tap per «{bindingPasskey.name}»</span>
+              <span>Attiva 1-Tap per «{bindingPasskey.name}»</span>
             </p>
             <button
               type="button"
@@ -467,9 +559,6 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
               Annulla
             </button>
           </div>
-          <p className="text-[11px] text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-            Conferma la tua password attuale una sola volta per abilitare l’accesso rapido con questa passkey su questo dispositivo.
-          </p>
           <div className="flex gap-2">
             <input
               type="password"
@@ -489,30 +578,6 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
           </div>
         </form>
       )}
-
-      <div className="mt-5 pt-4 border-t border-slate-900/[0.08] dark:border-white/[0.08] space-y-3">
-        <h4 className="text-xs font-semibold text-slate-600 dark:text-[#A8B3C5]">
-          Aggiungi una nuova passkey
-        </h4>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={newPasskeyName}
-            onChange={e => setNewPasskeyName(e.target.value)}
-            placeholder="Nome dispositivo (es. Smartphone o MacBook)"
-            className="flex-1 px-3 py-2 text-sm bg-white/80 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-          />
-          <button
-            type="button"
-            onClick={handleCreatePasskey}
-            disabled={isAdding}
-            className="min-h-[44px] bg-[#0066FF] text-white hover:bg-blue-600 px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{isAdding ? 'Attendi...' : 'Aggiungi'}</span>
-          </button>
-        </div>
-      </div>
 
       <div className="flex justify-end pt-4 mt-4 border-t border-slate-900/[0.08] dark:border-white/[0.08]">
         <button

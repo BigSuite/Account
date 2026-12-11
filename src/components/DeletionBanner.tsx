@@ -20,7 +20,7 @@ export const DeletionBanner: React.FC<DeletionBannerProps> = ({
       const diffMs = target - now;
 
       if (diffMs <= 0) {
-        setTimeLeft('Finestra di 24 ore terminata');
+        setTimeLeft('Finestra di 12 ore terminata');
         return;
       }
 
@@ -84,7 +84,7 @@ export const DeletionBanner: React.FC<DeletionBannerProps> = ({
                 : `L’account verrà eliminato definitivamente il ${effectiveDateFormatted}.`}
             </p>
             <p className="text-xs text-slate-600 dark:text-[#B8C2D1] mt-0.5">
-              Puoi annullare questa richiesta in qualsiasi momento durante le 24 ore.
+              Puoi annullare questa richiesta in qualsiasi momento durante le 12 ore.
             </p>
           </div>
         </div>

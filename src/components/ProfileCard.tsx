@@ -71,14 +71,6 @@ export const ProfileCard: React.FC<ProfileCardProps> = ({ user, onEditProfile })
             <span className="text-[#66717D] font-medium">Genere</span>
             <span className="font-semibold text-[#20262D]">{user.gender}</span>
           </div>
-
-          {/* Nickname */}
-          <div className="py-3 flex items-center justify-between text-sm">
-            <span className="text-[#66717D] font-medium">Nickname</span>
-            <span className={user.nickname ? 'font-bold text-[#0066FF]' : 'text-[#66717D] italic'}>
-              {user.nickname || 'Nessuno'}
-            </span>
-          </div>
         </div>
       </div>
 

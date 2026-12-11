@@ -30,17 +30,6 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
-    function isValidNicknameKey(nickKey) {
-      return nickKey is string && nickKey.size() >= 1 && nickKey.size() <= 40 && !nickKey.matches('.*\\s.*');
-    }
-
-    function isValidHttpUrl(urlStr, maxLen) {
-      return urlStr is string &&
-        urlStr.size() >= 8 &&
-        urlStr.size() <= maxLen &&
-        urlStr.matches('^https?://.+');
-    }
-
     function isValidRedirectOrAppUri(uriStr, maxLen) {
       return uriStr is string &&
         uriStr.size() >= 5 &&
@@ -90,18 +79,20 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidPrivateProfile(data, userId) {
-      return data.keys().hasAll(['ownerId', 'firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'nickname', 'avatarUrl', 'updatedAt']) &&
+    function isValidEncryptedProfile(data, userId) {
+      return data.keys().hasAll(['ownerId', 'vaultVersion', 'iv', 'ciphertext', 'wrappedDek', 'wrapIv', 'keySalt', 'isEmailVerified', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'vaultVersion', 'iv', 'ciphertext', 'wrappedDek', 'wrapIv', 'keySalt', 'recoveryWrappedDek', 'recoveryWrapIv', 'recoverySalt', 'isEmailVerified', 'updatedAt']) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
-        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 60 &&
-        data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 60 &&
-        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.vaultVersion is number && data.vaultVersion == 1 &&
+        data.iv is string && data.iv.size() >= 8 && data.iv.size() <= 64 &&
+        data.ciphertext is string && data.ciphertext.size() >= 16 && data.ciphertext.size() <= 96000 &&
+        data.wrappedDek is string && data.wrappedDek.size() >= 16 && data.wrappedDek.size() <= 256 &&
+        data.wrapIv is string && data.wrapIv.size() >= 8 && data.wrapIv.size() <= 64 &&
+        data.keySalt is string && data.keySalt.size() >= 8 && data.keySalt.size() <= 64 &&
+        (!('recoveryWrappedDek' in data) || (data.recoveryWrappedDek is string && data.recoveryWrappedDek.size() >= 16 && data.recoveryWrappedDek.size() <= 256)) &&
+        (!('recoveryWrapIv' in data) || (data.recoveryWrapIv is string && data.recoveryWrapIv.size() >= 8 && data.recoveryWrapIv.size() <= 64)) &&
+        (!('recoverySalt' in data) || (data.recoverySalt is string && data.recoverySalt.size() >= 8 && data.recoverySalt.size() <= 64)) &&
         data.isEmailVerified is bool &&
-        data.birthDate is string && data.birthDate.size() == 10 && data.birthDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-        data.gender is string && data.gender.size() >= 1 && data.gender.size() <= 40 &&
-        (!('nickname' in data) || (data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 && !data.nickname.matches('.*\\s.*'))) &&
-        (!('avatarUrl' in data) || isValidLogoUrl(data.avatarUrl)) &&
         data.updatedAt is timestamp;
     }
 
@@ -121,10 +112,11 @@ service cloud.firestore {
 
     function isValidDeviceSession(data, userId, deviceId) {
       return data.keys().hasAll(['ownerId', 'deviceId', 'deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'createdAt', 'lastActiveAt']) &&
-        data.keys().hasOnly(['ownerId', 'deviceId', 'deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'createdAt', 'lastActiveAt']) &&
+        data.keys().hasOnly(['ownerId', 'deviceId', 'deviceName', 'isCustomName', 'browser', 'operatingSystem', 'sessionStatus', 'createdAt', 'lastActiveAt']) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
         data.deviceId is string && data.deviceId == deviceId && data.deviceId.size() >= 4 && data.deviceId.size() <= 128 &&
         data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+        (!('isCustomName' in data) || data.isCustomName is bool) &&
         data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60 &&
         data.operatingSystem is string && data.operatingSystem.size() >= 1 && data.operatingSystem.size() <= 60 &&
         data.sessionStatus in ['active', 'revoked'] &&
@@ -163,16 +155,6 @@ service cloud.firestore {
         data.answerHash is string && data.answerHash.size() >= 32 && data.answerHash.size() <= 128 &&
         data.salt is string && data.salt.size() >= 8 && data.salt.size() <= 64 &&
         data.configuredAt is timestamp &&
-        data.updatedAt is timestamp;
-    }
-
-    function isValidNicknameReservation(data, nickKey) {
-      return data.keys().hasAll(['ownerId', 'nickname', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'nickname', 'updatedAt']) &&
-        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
-        data.nickname is string && data.nickname.size() >= 1 && data.nickname.size() <= 40 &&
-        data.nickname.lower() == nickKey &&
-        !data.nickname.matches('.*\\s.*') &&
         data.updatedAt is timestamp;
     }
 
@@ -239,7 +221,7 @@ service cloud.firestore {
         isOwner(userId) &&
         existing().deletionStatus in ['scheduled', 'deleted'];
 
-      // 2. Isolated Private PII Profile (/users/{userId}/private/{docId})
+      // 2. Zero-Knowledge Encrypted Private PII Profile (/users/{userId}/private/{docId})
       match /private/{docId} {
         allow get: if isValidId(userId) && docId == 'profile' && isOwner(userId);
         allow list: if false;
@@ -248,16 +230,21 @@ service cloud.firestore {
           docId == 'profile' &&
           isOwner(userId) &&
           userRootExists(userId) &&
-          isValidPrivateProfile(incoming(), userId) &&
+          isValidEncryptedProfile(incoming(), userId) &&
           incoming().updatedAt == request.time;
 
         allow update: if isValidId(userId) &&
           docId == 'profile' &&
           isOwner(userId) &&
-          isValidPrivateProfile(incoming(), userId) &&
           incoming().ownerId == existing().ownerId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['firstName', 'lastName', 'email', 'isEmailVerified', 'birthDate', 'gender', 'nickname', 'avatarUrl', 'updatedAt']);
+          (
+            isValidEncryptedProfile(incoming(), userId) ||
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['isEmailVerified', 'updatedAt']) &&
+              incoming().isEmailVerified is bool
+            )
+          );
 
         allow delete: if isValidId(userId) && docId == 'profile' && isOwner(userId);
       }
@@ -309,7 +296,7 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().lastActiveAt == request.time &&
           (
-            (incoming().sessionStatus == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'browser', 'operatingSystem', 'sessionStatus', 'lastActiveAt'])) ||
+            (incoming().sessionStatus == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'isCustomName', 'browser', 'operatingSystem', 'sessionStatus', 'lastActiveAt'])) ||
             (incoming().sessionStatus == 'revoked' && incoming().diff(existing()).affectedKeys().hasOnly(['sessionStatus', 'lastActiveAt']))
           );
 
@@ -391,30 +378,7 @@ service cloud.firestore {
       }
     }
 
-    // 8. Non-PII Nickname Uniqueness Reservations (/nicknames/{nicknameLower})
-    match /nicknames/{nicknameLower} {
-      allow get: if isSignedIn() && isValidNicknameKey(nicknameLower);
-      allow list: if false;
-
-      allow create: if isSignedIn() &&
-        isValidNicknameKey(nicknameLower) &&
-        isValidNicknameReservation(incoming(), nicknameLower) &&
-        incoming().updatedAt == request.time;
-
-      allow update: if isSignedIn() &&
-        isValidNicknameKey(nicknameLower) &&
-        existing().ownerId == request.auth.uid &&
-        isValidNicknameReservation(incoming(), nicknameLower) &&
-        incoming().ownerId == existing().ownerId &&
-        incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['nickname', 'updatedAt']);
-
-      allow delete: if isSignedIn() &&
-        isValidNicknameKey(nicknameLower) &&
-        existing().ownerId == request.auth.uid;
-    }
-
-    // 9. Big Ecosystem Registered Platforms (/apps/{clientId})
+    // 8. Big Ecosystem Registered Platforms (/apps/{clientId})
     match /apps/{clientId} {
       allow get: if isValidId(clientId);
       allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
@@ -441,7 +405,7 @@ service cloud.firestore {
         (isBigAdmin() || (!adminConfigExists() && existing().ownerId == request.auth.uid));
     }
 
-    // 10. Big Ecosystem Admin Lock (/system/admin_config)
+    // 9. Big Ecosystem Admin Lock (/system/admin_config)
     match /system/{docId} {
       allow get: if isSignedIn() && docId == 'admin_config' && (!adminConfigExists() || isBigAdmin());
       allow list: if false;

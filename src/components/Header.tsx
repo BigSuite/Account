@@ -25,13 +25,6 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
   { value: 'dark', label: 'Scura', icon: <Moon className="w-3.5 h-3.5" /> },
 ];
 
-const MENU_SPRING = {
-  type: 'spring' as const,
-  stiffness: 340,
-  damping: 30,
-  mass: 0.85,
-};
-
 export const Header: React.FC<HeaderProps> = ({
   user,
   accounts,
@@ -91,62 +84,64 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </div>
 
-        {/* Simbolo 4 palline in griglia 2x2 con animazione morphing verso il menu opzioni */}
+        {/* Simbolo 4 palline in griglia 2x2 ad animazione GPU fluida senza lag */}
         <div className="relative shrink-0 w-11 h-11">
-          <AnimatePresence initial={false}>
-            {!isMenuOpen ? (
-              <motion.button
-                key="header-options-trigger"
-                type="button"
-                layoutId="big-header-options-morph"
-                transition={MENU_SPRING}
-                style={{ borderRadius: 9999 }}
-                onClick={() => setIsMenuOpen(true)}
-                className="w-11 h-11 bg-slate-900/[0.08] hover:bg-slate-900/[0.14] dark:bg-white/[0.11] dark:hover:bg-white/[0.18] active:scale-95 border border-slate-900/[0.08] dark:border-white/[0.1] text-[#141923] dark:text-[#E6ECF5] backdrop-blur-md flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
-                aria-label="Opzioni account Big"
-                aria-expanded={false}
-              >
-                <FourDotsIcon className="w-5 h-5" />
-              </motion.button>
-            ) : (
-              <React.Fragment key="header-options-open">
+          <button
+            type="button"
+            onClick={() => setIsMenuOpen(prev => !prev)}
+            className="relative z-50 w-11 h-11 rounded-full bg-slate-900/[0.08] hover:bg-slate-900/[0.14] dark:bg-white/[0.11] dark:hover:bg-white/[0.18] active:scale-95 border border-slate-900/[0.08] dark:border-white/[0.1] text-[#141923] dark:text-[#E6ECF5] backdrop-blur-md flex items-center justify-center transition-transform duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
+            aria-label={isMenuOpen ? 'Chiudi menù opzioni' : 'Opzioni account Big'}
+            aria-expanded={isMenuOpen}
+          >
+            <span
+              className={`transition-all duration-200 ${
+                isMenuOpen ? 'opacity-0 scale-75 rotate-45 absolute' : 'opacity-100 scale-100 rotate-0'
+              }`}
+            >
+              <FourDotsIcon className="w-5 h-5" />
+            </span>
+            <span
+              className={`transition-all duration-200 ${
+                isMenuOpen ? 'opacity-100 scale-100 rotate-0' : 'opacity-0 scale-75 -rotate-45 absolute'
+              }`}
+            >
+              <ChevronUp className="w-5 h-5" />
+            </span>
+          </button>
+
+          <AnimatePresence>
+            {isMenuOpen && (
+              <>
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
-                  transition={{ duration: 0.16 }}
+                  transition={{ duration: 0.14 }}
                   className="fixed inset-0 z-40"
                   onClick={() => setIsMenuOpen(false)}
                   aria-hidden="true"
                 />
                 <motion.div
-                  layoutId="big-header-options-morph"
-                  transition={MENU_SPRING}
-                  style={{ borderRadius: 24 }}
-                  className="absolute right-0 top-0 w-80 max-w-[calc(100vw-2rem)] big-menu-glass p-3 z-50 origin-top-right overflow-hidden"
+                  initial={{ opacity: 0, scale: 0.88, y: -6 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.9, y: -4 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  style={{ transformOrigin: 'calc(100% - 22px) 22px', willChange: 'transform, opacity' }}
+                  className="absolute right-0 top-0 w-80 max-w-[calc(100vw-2rem)] big-menu-glass rounded-[24px] p-3 z-45 overflow-hidden"
                   role="menu"
                   aria-label="Menù opzioni Big Account"
                 >
-                  {/* Intestazione account attivo + freccia in su nella stessa posizione del pulsante */}
-                  <div className="flex items-start justify-between gap-2 pl-2.5 pr-0.5 pt-0.5 pb-2.5 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
-                    <div className="min-w-0 pt-0.5">
-                      <p className="text-xs text-slate-500 dark:text-[#9AA5B7]">
-                        {isCloudAuthenticated ? 'Account connesso su questo dispositivo' : 'Non connesso'}
-                      </p>
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white truncate mt-0.5">
-                        {user.firstName} {user.lastName}
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">{user.email}</p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setIsMenuOpen(false)}
-                      className="w-9 h-9 rounded-full bg-slate-900/[0.07] hover:bg-slate-900/[0.13] dark:bg-white/[0.1] dark:hover:bg-white/[0.18] text-[#141923] dark:text-white flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF]"
-                      aria-label="Chiudi menù opzioni"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
+                  {/* Intestazione account attivo (spazio riservato a destra per il pulsante ChevronUp fisso) */}
+                  <div className="pl-2.5 pr-12 pt-0.5 pb-2.5 border-b border-slate-900/[0.08] dark:border-white/[0.08] min-h-[44px]">
+                    <p className="text-xs text-slate-500 dark:text-[#9AA5B7]">
+                      {isCloudAuthenticated ? 'Account connesso su questo dispositivo' : 'Non connesso'}
+                    </p>
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate mt-0.5">
+                      {user.vaultState === 'needs_password_or_recovery'
+                        ? 'Profilo protetto'
+                        : `${user.firstName} ${user.lastName}`}
+                    </p>
+                    <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">{user.email}</p>
                   </div>
 
                   {/* Piccolo slider per Aspetto: Chiara · Dispositivo · Scura */}
@@ -160,7 +155,6 @@ export const Header: React.FC<HeaderProps> = ({
                       </span>
                     </div>
 
-                    {/* Traccia interattiva slider a 3 posizioni (clic o trascinamento) */}
                     <div className="relative rounded-2xl bg-slate-900/[0.06] dark:bg-white/[0.08] p-1 border border-slate-900/[0.06] dark:border-white/[0.08]">
                       <div className="grid grid-cols-3 relative z-10">
                         {THEME_OPTIONS.map(opt => {
@@ -179,7 +173,7 @@ export const Header: React.FC<HeaderProps> = ({
                               {isActive && (
                                 <motion.div
                                   layoutId="theme-slider-thumb"
-                                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                  transition={{ type: 'spring', stiffness: 440, damping: 34 }}
                                   className="absolute inset-0 rounded-xl bg-white dark:bg-[#0066FF] shadow-sm -z-10"
                                 />
                               )}
@@ -206,7 +200,7 @@ export const Header: React.FC<HeaderProps> = ({
                     </div>
                   </div>
 
-                  {/* Account connessi su QUESTO dispositivo (mai account di altri dispositivi) */}
+                  {/* Account connessi su QUESTO dispositivo */}
                   {accounts.filter(acc => acc.id !== user.id).length > 0 && (
                     <div className="py-2 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
                       <p className="px-2.5 text-xs text-slate-500 dark:text-[#9AA5B7] mb-1">
@@ -288,7 +282,7 @@ export const Header: React.FC<HeaderProps> = ({
                     )}
                   </div>
                 </motion.div>
-              </React.Fragment>
+              </>
             )}
           </AnimatePresence>
         </div>
