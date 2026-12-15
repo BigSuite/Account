@@ -1,20 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Lock, UserPlus, Sun, Moon, Monitor, LogOut, LogIn, ChevronUp } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { UserProfile, LocalDeviceAccount } from '../types/account';
+import { UserProfile } from '../types/account';
 import { BigHorizontalWordmark, FourDotsIcon } from './BigIllustrations';
 
 export type ThemePreference = 'light' | 'system' | 'dark';
 
 interface HeaderProps {
   user: UserProfile;
-  accounts: LocalDeviceAccount[];
   isCloudAuthenticated: boolean;
   themePreference: ThemePreference;
   onChangeTheme: (mode: ThemePreference) => void;
   onOpenAuth: (mode: 'login' | 'register') => void;
   onSignOutDevice: () => void;
-  onSwitchAccount: (email: string) => void;
   onLockDashboard: () => void;
   onSecretAdminTrigger: () => void;
 }
@@ -27,13 +25,11 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
 
 export const Header: React.FC<HeaderProps> = ({
   user,
-  accounts,
   isCloudAuthenticated,
   themePreference,
   onChangeTheme,
   onOpenAuth,
   onSignOutDevice,
-  onSwitchAccount,
   onLockDashboard,
   onSecretAdminTrigger,
 }) => {
@@ -199,34 +195,6 @@ export const Header: React.FC<HeaderProps> = ({
                       />
                     </div>
                   </div>
-
-                  {/* Account connessi su QUESTO dispositivo */}
-                  {accounts.filter(acc => acc.id !== user.id).length > 0 && (
-                    <div className="py-2 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
-                      <p className="px-2.5 text-xs text-slate-500 dark:text-[#9AA5B7] mb-1">
-                        Account su questo dispositivo
-                      </p>
-                      {accounts.map(acc => {
-                        if (acc.id === user.id) return null;
-                        return (
-                          <button
-                            key={acc.id}
-                            type="button"
-                            onClick={() => {
-                              onSwitchAccount(acc.email);
-                              setIsMenuOpen(false);
-                            }}
-                            className="w-full min-h-[42px] flex items-center justify-between px-2.5 py-2 text-left rounded-xl hover:bg-slate-900/[0.05] dark:hover:bg-white/[0.07] text-sm transition-colors"
-                          >
-                            <span className="font-medium truncate">{acc.displayName}</span>
-                            <span className="text-xs font-semibold text-[#0066FF] dark:text-[#7EB2FF] shrink-0">
-                              Accedi
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
 
                   <div className="pt-1.5 space-y-0.5">
                     <button

@@ -413,8 +413,53 @@ async function startServer() {
 
   // Mount Vite middleware in sviluppo o servi dist/ in produzione
   if (process.env.NODE_ENV !== 'production') {
+    const isCloudRunPreview = Boolean(
+      process.env.K_SERVICE || process.env.APP_URL?.includes('run.app')
+    );
+    if (isCloudRunPreview && process.env.DISABLE_HMR === undefined) {
+      process.env.DISABLE_HMR = 'true';
+    }
+    const hmrDisabled = process.env.DISABLE_HMR === 'true' || isCloudRunPreview;
+
+    if (hmrDisabled) {
+      app.get('/@vite/client', (_req: Request, res: Response) => {
+        res.type('application/javascript; charset=utf-8').send(`
+export class ErrorOverlay extends HTMLElement {}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function updateStyle(id, css) {
+  let el = document.querySelector(\`style[data-vite-dev-id="\${id}"]\`);
+  if (!el) {
+    el = document.createElement('style');
+    el.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(el);
+  }
+  el.textContent = css;
+}
+export function removeStyle(id) {
+  const el = document.querySelector(\`style[data-vite-dev-id="\${id}"]\`);
+  if (el) el.remove();
+}
+export function injectQuery(url) {
+  return url;
+}
+`);
+      });
+    }
+
     const { createServer: createViteServer } = await import('vite');
-    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

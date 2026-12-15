@@ -33,6 +33,7 @@ import {
   detectDeviceMetadata,
   getOrCreateLocalDeviceId,
   handleFirestoreError,
+  handleSnapshotFirestoreError,
   OperationType,
 } from '../firebase';
 import {
@@ -75,11 +76,72 @@ const LEGACY_FAKE_PRODUCT_IDS = new Set([
 
 // Mutex per UID ed handoff atomico registrazione/login -> evita race condition tra onAuthStateChanged e chiamate esplicite
 const workspaceInitInFlight = new Map<string, Promise<WorkspaceInitResult>>();
+const cleanedLegacyProductsUids = new Set<string>();
 const pendingRegistrationSecrets = new Map<
   string,
   { seed: InitialCloudProfileSeed; password: string }
 >();
 const pendingLoginPasswords = new Map<string, string>();
+const recentlyAuthenticatedUids = new Map<string, number>();
+
+export function markRecentlyAuthenticated(uid: string): void {
+  recentlyAuthenticatedUids.set(uid, Date.now());
+}
+
+export function isRecentlyAuthenticatedInSession(uid: string): boolean {
+  const ts = recentlyAuthenticatedUids.get(uid);
+  if (!ts) return false;
+  if (Date.now() - ts > 15_000) {
+    recentlyAuthenticatedUids.delete(uid);
+    return false;
+  }
+  return true;
+}
+
+export function purgeLocalAccountSessionData(uid?: string): void {
+  if (uid) {
+    clearCachedDekForUser(uid);
+    clearDevicePasskeyQuickLogin(uid);
+    forgetAccountOnThisDevice(uid);
+    return;
+  }
+  try {
+    localStorage.removeItem(DEVICE_ACCOUNTS_KEY);
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export async function verifyCloudAuthUserExists(
+  firebaseUser: User,
+  forceTokenRefresh = true
+): Promise<boolean> {
+  try {
+    await reload(firebaseUser);
+    if (forceTokenRefresh) {
+      await firebaseUser.getIdToken(true);
+    }
+    return true;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    const message = err instanceof Error ? err.message : String(err || '');
+    if (
+      code === 'auth/user-not-found' ||
+      code === 'auth/user-token-expired' ||
+      code === 'auth/invalid-user-token' ||
+      code === 'auth/user-disabled' ||
+      code === 'auth/invalid-credential' ||
+      /USER_NOT_FOUND|USER_DISABLED|TOKEN_EXPIRED|INVALID_ID_TOKEN/i.test(message)
+    ) {
+      return false;
+    }
+    // Errori di rete momentanei non devono disconnettere un account valido
+    return true;
+  }
+}
 
 export type WorkspaceInitResult =
   | { status: 'ready' }
@@ -286,6 +348,7 @@ export async function registerBigAccountWithFirebase(params: {
   try {
     auth.languageCode = 'it';
     const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+    markRecentlyAuthenticated(cred.user.uid);
 
     await sendAuthEmailWithFallback(settings => sendEmailVerification(cred.user, settings)).catch(
       () => undefined
@@ -313,6 +376,7 @@ export async function signInBigAccountWithFirebase(
 
   try {
     const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    markRecentlyAuthenticated(cred.user.uid);
     const result = await ensureUserCloudWorkspace(cred.user, {
       password,
       activateDevice: true,
@@ -605,9 +669,29 @@ export async function ensureUserCloudWorkspace(
   const effectivePassword = options?.password || pendingReg?.password || pendingLoginPwd;
   const activateDevice = Boolean(options?.activateDevice || pendingReg || pendingLoginPwd);
 
-  const inFlight = workspaceInitInFlight.get(uid);
-  if (inFlight && !effectiveSeed && !effectivePassword) {
-    return inFlight;
+  const existingInFlight = workspaceInitInFlight.get(uid);
+  if (existingInFlight) {
+    // Evita una seconda esecuzione completa seriale tra onAuthStateChanged e signInBigAccountWithFirebase:
+    // se era passata una password esplicita in ritardo e la DEK non è ancora in cache, la sblocchiamo in RAM al termine.
+    if (effectivePassword && !getCachedDekForUser(uid)) {
+      return existingInFlight.then(async res => {
+        if (res.status === 'ready' && !getCachedDekForUser(uid)) {
+          const pSnap = await getDoc(doc(db, 'users', uid, 'private', 'profile')).catch(() => null);
+          const pData = pSnap?.exists() ? pSnap.data() : null;
+          if (pData?.vaultVersion === 1 && pData.wrappedDek && pData.wrapIv && pData.keySalt) {
+            const dek = await unwrapDekWithSecret(
+              effectivePassword,
+              String(pData.wrappedDek),
+              String(pData.wrapIv),
+              String(pData.keySalt)
+            ).catch(() => null);
+            if (dek) cacheActiveDekForUser(uid, dek);
+          }
+        }
+        return res;
+      });
+    }
+    return existingInFlight;
   }
 
   const run = async (): Promise<WorkspaceInitResult> => {
@@ -620,8 +704,38 @@ export async function ensureUserCloudWorkspace(
     const devicePath = `users/${uid}/devices/${deviceId}`;
 
     try {
+      const isPassiveRestore =
+        !effectiveSeed && !effectivePassword && !isRecentlyAuthenticatedInSession(uid);
+
+      if (isPassiveRestore) {
+        const authStillValid = await verifyCloudAuthUserExists(firebaseUser, false);
+        if (!authStillValid) {
+          purgeLocalAccountSessionData(uid);
+          await signOut(auth).catch(() => undefined);
+          return { status: 'deleted_expired' };
+        }
+      }
+
       const rootRef = doc(db, 'users', uid);
-      const rootSnap = await getDoc(rootRef);
+      const deviceRef = doc(db, 'users', uid, 'devices', deviceId);
+      const profileRef = doc(db, 'users', uid, 'private', 'profile');
+      const securityRef = doc(db, 'users', uid, 'security', 'recovery');
+
+      // Lettura parallela in un unico roundtrip invece di 4 attese seriali
+      const [rootSnap, deviceSnap, profileSnap, securitySnap] = await Promise.all([
+        getDoc(rootRef),
+        getDoc(deviceRef),
+        getDoc(profileRef),
+        getDoc(securityRef),
+      ]);
+
+      // Se tutti i dati utente su Firestore sono stati eliminati dalla Console mentre il browser aveva ancora il token salvato,
+      // non ricreare mai un account "fantasma": chiudi la sessione e rimanda al benvenuto iniziale.
+      if (isPassiveRestore && !rootSnap.exists() && !profileSnap.exists()) {
+        purgeLocalAccountSessionData(uid);
+        await signOut(auth).catch(() => undefined);
+        return { status: 'deleted_expired' };
+      }
 
       if (rootSnap.exists()) {
         const rd = rootSnap.data();
@@ -636,28 +750,28 @@ export async function ensureUserCloudWorkspace(
             ? { status: 'deleted_expired' }
             : { status: 'deletion_requires_reauth' };
         }
-      } else {
-        await setDoc(rootRef, {
-          uid,
-          deletionStatus: 'active',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
       }
 
       // Controllo sessione dispositivo: se è stato disconnesso da remoto ed è un reload passivo, disconnette subito
-      const deviceRef = doc(db, 'users', uid, 'devices', deviceId);
-      const deviceSnap = await getDoc(deviceRef);
       if (deviceSnap.exists() && deviceSnap.data().sessionStatus === 'revoked' && !activateDevice) {
-        clearCachedDekForUser(uid);
-        clearDevicePasskeyQuickLogin(uid);
-        forgetAccountOnThisDevice(uid);
+        purgeLocalAccountSessionData(uid);
         await signOut(auth).catch(() => undefined);
         return { status: 'revoked_remotely' };
       }
 
-      const profileRef = doc(db, 'users', uid, 'private', 'profile');
-      const profileSnap = await getDoc(profileRef);
+      const parallelWrites: Array<Promise<unknown>> = [];
+
+      if (!rootSnap.exists()) {
+        parallelWrites.push(
+          setDoc(rootRef, {
+            uid,
+            deletionStatus: 'active',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
       let resolvedDisplayName = 'Utente Big';
       let resolvedAvatarUrl: string | undefined;
 
@@ -684,7 +798,6 @@ export async function ensureUserCloudWorkspace(
         const dek = getCachedDekForUser(uid) || generateRandomDek();
         cacheActiveDekForUser(uid, dek);
 
-        // Avvolgiamo la DEK con la password se disponibile in RAM durante creazione/login
         const wrapSecret = effectivePassword || `${uid}:pending_setup`;
         const wrap = await wrapDekWithSecret(dek, wrapSecret);
 
@@ -695,7 +808,7 @@ export async function ensureUserCloudWorkspace(
           passwordWrap: wrap,
           isEmailVerified: Boolean(firebaseUser.emailVerified),
         });
-        await setDoc(profileRef, envelope);
+        parallelWrites.push(setDoc(profileRef, envelope));
       } else {
         const pData = profileSnap.data();
 
@@ -717,7 +830,6 @@ export async function ensureUserCloudWorkspace(
               resolvedDisplayName = `${pii.firstName} ${pii.lastName}`.trim() || 'Utente Big';
               resolvedAvatarUrl = pii.avatarUrl;
 
-              // Aggiorna isEmailVerified / eventuale cambio email dentro al payload cifrato
               const authEmail = (firebaseUser.email || '').trim();
               const needsEmailSync = Boolean(authEmail && authEmail !== pii.email);
               const needsVerifySync = Boolean(firebaseUser.emailVerified) !== Boolean(pData.isEmailVerified);
@@ -725,25 +837,29 @@ export async function ensureUserCloudWorkspace(
               if (needsEmailSync) {
                 const updatedPii: EncryptedPiiPayload = { ...pii, email: authEmail.slice(0, 160) };
                 const enc = await encryptProfileWithDek(dek, updatedPii);
-                await setDoc(profileRef, {
-                  ownerId: uid,
-                  vaultVersion: 1,
-                  iv: enc.iv,
-                  ciphertext: enc.ciphertext,
-                  wrappedDek: pData.wrappedDek,
-                  wrapIv: pData.wrapIv,
-                  keySalt: pData.keySalt,
-                  ...(pData.recoveryWrappedDek ? { recoveryWrappedDek: pData.recoveryWrappedDek } : {}),
-                  ...(pData.recoveryWrapIv ? { recoveryWrapIv: pData.recoveryWrapIv } : {}),
-                  ...(pData.recoverySalt ? { recoverySalt: pData.recoverySalt } : {}),
-                  isEmailVerified: Boolean(firebaseUser.emailVerified),
-                  updatedAt: serverTimestamp(),
-                });
+                parallelWrites.push(
+                  setDoc(profileRef, {
+                    ownerId: uid,
+                    vaultVersion: 1,
+                    iv: enc.iv,
+                    ciphertext: enc.ciphertext,
+                    wrappedDek: pData.wrappedDek,
+                    wrapIv: pData.wrapIv,
+                    keySalt: pData.keySalt,
+                    ...(pData.recoveryWrappedDek ? { recoveryWrappedDek: pData.recoveryWrappedDek } : {}),
+                    ...(pData.recoveryWrapIv ? { recoveryWrapIv: pData.recoveryWrapIv } : {}),
+                    ...(pData.recoverySalt ? { recoverySalt: pData.recoverySalt } : {}),
+                    isEmailVerified: Boolean(firebaseUser.emailVerified),
+                    updatedAt: serverTimestamp(),
+                  })
+                );
               } else if (needsVerifySync) {
-                await updateDoc(profileRef, {
-                  isEmailVerified: Boolean(firebaseUser.emailVerified),
-                  updatedAt: serverTimestamp(),
-                }).catch(() => undefined);
+                parallelWrites.push(
+                  updateDoc(profileRef, {
+                    isEmailVerified: Boolean(firebaseUser.emailVerified),
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => undefined)
+                );
               }
             } catch {
               clearCachedDekForUser(uid);
@@ -776,60 +892,68 @@ export async function ensureUserCloudWorkspace(
               passwordWrap: wrap,
               isEmailVerified: Boolean(firebaseUser.emailVerified),
             });
-            await setDoc(profileRef, envelope);
+            parallelWrites.push(setDoc(profileRef, envelope));
           }
         }
       }
 
-      const securityRef = doc(db, 'users', uid, 'security', 'recovery');
-      const securitySnap = await getDoc(securityRef);
       if (!securitySnap.exists()) {
-        await setDoc(securityRef, {
-          ownerId: uid,
-          passkeysCount: 0,
-          questionsCount: 0,
-          updatedAt: serverTimestamp(),
-        });
+        parallelWrites.push(
+          setDoc(securityRef, {
+            ownerId: uid,
+            passkeysCount: 0,
+            questionsCount: 0,
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
 
       if (!deviceSnap.exists()) {
-        await setDoc(deviceRef, {
-          ownerId: uid,
-          deviceId,
-          deviceName: deviceMeta.deviceName.slice(0, 80),
-          isCustomName: false,
-          browser: deviceMeta.browser.slice(0, 60),
-          operatingSystem: deviceMeta.operatingSystem.slice(0, 60),
-          sessionStatus: 'active',
-          createdAt: serverTimestamp(),
-          lastActiveAt: serverTimestamp(),
-        });
+        parallelWrites.push(
+          setDoc(deviceRef, {
+            ownerId: uid,
+            deviceId,
+            deviceName: deviceMeta.deviceName.slice(0, 80),
+            isCustomName: false,
+            browser: deviceMeta.browser.slice(0, 60),
+            operatingSystem: deviceMeta.operatingSystem.slice(0, 60),
+            sessionStatus: 'active',
+            createdAt: serverTimestamp(),
+            lastActiveAt: serverTimestamp(),
+          })
+        );
       } else {
         const existingDevice = deviceSnap.data();
         const hasCustomName = Boolean(existingDevice.isCustomName);
-        await updateDoc(deviceRef, {
-          deviceName: hasCustomName
-            ? String(existingDevice.deviceName || deviceMeta.deviceName).slice(0, 80)
-            : deviceMeta.deviceName.slice(0, 80),
-          isCustomName: hasCustomName,
-          browser: deviceMeta.browser.slice(0, 60),
-          operatingSystem: deviceMeta.operatingSystem.slice(0, 60),
-          sessionStatus: 'active',
-          lastActiveAt: serverTimestamp(),
-        });
+        parallelWrites.push(
+          updateDoc(deviceRef, {
+            deviceName: hasCustomName
+              ? String(existingDevice.deviceName || deviceMeta.deviceName).slice(0, 80)
+              : deviceMeta.deviceName.slice(0, 80),
+            isCustomName: hasCustomName,
+            browser: deviceMeta.browser.slice(0, 60),
+            operatingSystem: deviceMeta.operatingSystem.slice(0, 60),
+            sessionStatus: 'active',
+            lastActiveAt: serverTimestamp(),
+          })
+        );
       }
 
-      try {
-        const existingProductsSnap = await getDocs(
-          query(collection(db, 'users', uid, 'products'), where('ownerId', '==', uid))
-        );
-        for (const docSnap of existingProductsSnap.docs) {
-          if (LEGACY_FAKE_PRODUCT_IDS.has(docSnap.id)) {
-            await deleteDoc(docSnap.ref).catch(() => undefined);
-          }
-        }
-      } catch {
-        // Non blocca l'accesso
+      if (parallelWrites.length > 0) {
+        await Promise.all(parallelWrites);
+      }
+
+      // Pulizia prodotti legacy in background una sola volta per sessione senza rallentare l'accesso
+      if (!cleanedLegacyProductsUids.has(uid)) {
+        cleanedLegacyProductsUids.add(uid);
+        void getDocs(query(collection(db, 'users', uid, 'products'), where('ownerId', '==', uid)))
+          .then(existingProductsSnap => {
+            const legacyDeletes = existingProductsSnap.docs
+              .filter(docSnap => LEGACY_FAKE_PRODUCT_IDS.has(docSnap.id))
+              .map(docSnap => deleteDoc(docSnap.ref).catch(() => undefined));
+            return Promise.all(legacyDeletes);
+          })
+          .catch(() => undefined);
       }
 
       rememberAccountOnThisDevice({
@@ -851,7 +975,7 @@ export async function ensureUserCloudWorkspace(
     }
   };
 
-  const promise = (inFlight ? inFlight.then(() => run()) : run()).finally(() => {
+  const promise = run().finally(() => {
     if (workspaceInitInFlight.get(uid) === promise) {
       workspaceInitInFlight.delete(uid);
     }
@@ -865,6 +989,7 @@ export interface CloudSubscriptionsCallbacks {
   onProducts: (products: ProductGrant[]) => void;
   onDevices: (devices: DeviceSession[]) => void;
   onCurrentDeviceRevoked: () => void;
+  onAccountDeletedRemotely?: () => void;
   onPasskeys: (passkeys: PasskeyCredential[]) => void;
   onRecoveryQuestions: (questions: SecurityQuestion[]) => void;
   onSecurityMeta: (meta: { passkeysCount: number; questionsCount: number }) => void;
@@ -877,6 +1002,8 @@ export function subscribeToCloudAccount(
 ): () => void {
   const currentDeviceId = getOrCreateLocalDeviceId();
   let revokedHandled = false;
+  let sawRootDoc = false;
+  let deletedRemotelyHandled = false;
 
   const unsubProfile = onSnapshot(
     doc(db, 'users', uid, 'private', 'profile'),
@@ -939,7 +1066,7 @@ export function subscribeToCloudAccount(
         updatedAt: new Date().toISOString(),
       });
     },
-    error => handleFirestoreError(error, OperationType.GET, `users/${uid}/private/profile`)
+    error => handleSnapshotFirestoreError(error, OperationType.GET, `users/${uid}/private/profile`)
   );
 
   const productsQuery = query(
@@ -971,7 +1098,7 @@ export function subscribeToCloudAccount(
         });
       callbacks.onProducts(list);
     },
-    error => handleFirestoreError(error, OperationType.LIST, `users/${uid}/products`)
+    error => handleSnapshotFirestoreError(error, OperationType.LIST, `users/${uid}/products`)
   );
 
   const devicesQuery = query(
@@ -1018,7 +1145,7 @@ export function subscribeToCloudAccount(
       list.sort((a, b) => (a.isCurrentDevice === b.isCurrentDevice ? 0 : a.isCurrentDevice ? -1 : 1));
       callbacks.onDevices(list);
     },
-    error => handleFirestoreError(error, OperationType.LIST, `users/${uid}/devices`)
+    error => handleSnapshotFirestoreError(error, OperationType.LIST, `users/${uid}/devices`)
   );
 
   const passkeysQuery = query(
@@ -1049,7 +1176,7 @@ export function subscribeToCloudAccount(
       });
       callbacks.onPasskeys(list);
     },
-    error => handleFirestoreError(error, OperationType.LIST, `users/${uid}/passkeys`)
+    error => handleSnapshotFirestoreError(error, OperationType.LIST, `users/${uid}/passkeys`)
   );
 
   const questionsQuery = query(
@@ -1075,7 +1202,8 @@ export function subscribeToCloudAccount(
       });
       callbacks.onRecoveryQuestions(list);
     },
-    error => handleFirestoreError(error, OperationType.LIST, `users/${uid}/recovery_questions`)
+    error =>
+      handleSnapshotFirestoreError(error, OperationType.LIST, `users/${uid}/recovery_questions`)
   );
 
   const unsubSecurity = onSnapshot(
@@ -1089,13 +1217,14 @@ export function subscribeToCloudAccount(
         });
       }
     },
-    error => handleFirestoreError(error, OperationType.GET, `users/${uid}/security/recovery`)
+    error => handleSnapshotFirestoreError(error, OperationType.GET, `users/${uid}/security/recovery`)
   );
 
   const unsubRoot = onSnapshot(
     doc(db, 'users', uid),
     snap => {
       if (snap.exists()) {
+        sawRootDoc = true;
         const d = snap.data();
         if (d.deletionStatus === 'scheduled' || d.deletionStatus === 'deleted') {
           const effectiveAt =
@@ -1112,9 +1241,13 @@ export function subscribeToCloudAccount(
         } else {
           callbacks.onDeletion(null);
         }
+      } else if (sawRootDoc && !deletedRemotelyHandled) {
+        deletedRemotelyHandled = true;
+        purgeLocalAccountSessionData(uid);
+        callbacks.onAccountDeletedRemotely?.();
       }
     },
-    error => handleFirestoreError(error, OperationType.GET, `users/${uid}`)
+    error => handleSnapshotFirestoreError(error, OperationType.GET, `users/${uid}`)
   );
 
   return () => {

@@ -729,18 +729,21 @@ export async function authenticateWithPasskeyQuickLogin(targetEmail?: string): P
   uid: string;
   credentialId: string;
 }> {
-  const entries = getQuickLoginVaultEntries();
-  const filtered = targetEmail
-    ? entries.filter(e => e.email.toLowerCase() === targetEmail.trim().toLowerCase())
-    : entries;
-
-  const entry = filtered[0] || entries[0];
-  if (!entry) {
-    // Anche senza vault locale, proviamo comunque una chiamata WebAuthn reale così l'utente riceve un riscontro preciso
-    await verifyWebAuthnPasskey([], { allowDiscoverable: true });
+  const cleanEmail = (targetEmail || '').trim().toLowerCase();
+  if (!cleanEmail) {
     throw new PasskeyError(
       'no_passkey',
-      'Passkey verificata dal browser, ma l’accesso rapido 1-Tap non è stato ancora collegato su questo dispositivo. Accedi con email e password una volta e attiva "Accesso rapido 1-Tap" in Gestione Passkey.'
+      'Inserisci prima la tua email per accedere con la passkey associata.'
+    );
+  }
+
+  const entries = getQuickLoginVaultEntries();
+  const entry = entries.find(e => e.email.toLowerCase() === cleanEmail);
+
+  if (!entry) {
+    throw new PasskeyError(
+      'no_passkey',
+      'Nessuna passkey con accesso rapido 1-Tap collegata a questa email su questo dispositivo. Accedi con la password e configura la passkey da Sicurezza e Passkey.'
     );
   }
 

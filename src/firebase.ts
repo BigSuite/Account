@@ -1,10 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import { initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalForceLongPolling: true,
+    ignoreUndefinedProperties: true,
+  },
+  firebaseConfig.firestoreDatabaseId
+);
 export const auth = getAuth(app);
 auth.languageCode = 'it';
 
@@ -34,12 +41,12 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -56,8 +63,55 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+export function isTransientFirestoreNetworkError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: string }).code || '').toLowerCase()
+      : '';
+  const message =
+    error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+
+  if (
+    code === 'deadline-exceeded' ||
+    code === 'unavailable' ||
+    code === 'cancelled' ||
+    code === 'aborted'
+  ) {
+    return true;
+  }
+
+  return /exceeded the deadline|deadline[- ]exceeded|the client is offline|unavailable|network/i.test(
+    message
+  );
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+export function handleSnapshotFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  // Evita eccezioni non gestite se la sessione si è appena chiusa o in caso di timeout temporaneo di rete
+  if (!auth.currentUser) {
+    return;
+  }
+  if (isTransientFirestoreNetworkError(error)) {
+    const errInfo = buildFirestoreErrorInfo(error, operationType, path);
+    console.warn('Firestore transient sync warning:', JSON.stringify(errInfo));
+    return;
+  }
+  handleFirestoreError(error, operationType, path);
 }
 
 // Verifica connessione iniziale a Firestore secondo le linee guida SDK

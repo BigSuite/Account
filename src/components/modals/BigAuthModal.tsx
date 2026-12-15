@@ -14,7 +14,6 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { LocalDeviceAccount } from '../../types/account';
 import { DateInput } from '../DateInput';
 import { BigHorizontalWordmark } from '../BigIllustrations';
 import { MorphingDialog } from './MorphingDialog';
@@ -32,7 +31,6 @@ export type BigAuthModalMode = 'login' | 'register' | 'recovery';
 interface BigAuthModalProps {
   isOpen: boolean;
   initialMode?: BigAuthModalMode;
-  deviceAccounts: LocalDeviceAccount[];
   onClose: () => void;
   onSuccess: (message: string) => void;
 }
@@ -40,7 +38,6 @@ interface BigAuthModalProps {
 export const BigAuthModal: React.FC<BigAuthModalProps> = ({
   isOpen,
   initialMode = 'login',
-  deviceAccounts,
   onClose,
   onSuccess,
 }) => {
@@ -61,6 +58,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
   const [isPasskeyIframeBlocked, setIsPasskeyIframeBlocked] = useState(false);
   const [recoverySent, setRecoverySent] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const loginEmailInputRef = React.useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -134,9 +132,18 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     setError('');
     setIsProviderDisabled(false);
     setIsPasskeyIframeBlocked(false);
+
+    const submittedEmail = (loginEmailInputRef.current?.value ?? email).trim();
+    if (submittedEmail !== email) setEmail(submittedEmail);
+    if (!submittedEmail) {
+      setError('Inserisci prima la tua email per accedere con la passkey associata.');
+      loginEmailInputRef.current?.focus();
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      await signInWithPasskeyToFirebase(email || undefined);
+      await signInWithPasskeyToFirebase(submittedEmail);
       onSuccess('Accesso con Passkey completato.');
       onClose();
     } catch (err) {
@@ -288,29 +295,9 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
           <div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Accedi al tuo Big Account</h3>
             <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
-              Un solo account nativo per tutte le piattaforme dell’ecosistema Big.
+              Inserisci la tua email, poi usa la password o accedi con Passkey.
             </p>
           </div>
-
-          {deviceAccounts.length > 0 && (
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-[#9AA5B7]">
-                Account usati su questo dispositivo:
-              </p>
-              <div className="flex flex-wrap gap-1.5">
-                {deviceAccounts.map(acc => (
-                  <button
-                    key={acc.id}
-                    type="button"
-                    onClick={() => setEmail(acc.email)}
-                    className="px-2.5 py-1.5 rounded-xl bg-slate-900/[0.05] dark:bg-white/[0.08] hover:bg-[#0066FF]/12 text-xs text-slate-800 dark:text-[#DCE4F2] font-medium transition-colors"
-                  >
-                    {acc.displayName}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
           <div>
             <label
@@ -320,6 +307,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
               Email di accesso / recupero
             </label>
             <input
+              ref={loginEmailInputRef}
               id="modal-login-email"
               name="email"
               type="email"

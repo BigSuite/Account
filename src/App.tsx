@@ -12,7 +12,8 @@ import {
   disconnectOtherCloudDevices,
   ensureUserCloudWorkspace,
   finalizeExpiredCloudDeletion,
-  getDeviceBoundAccounts,
+  isRecentlyAuthenticatedInSession,
+  purgeLocalAccountSessionData,
   refreshBigEmailVerification,
   removeAccountFromThisDeviceOnly,
   renameCloudDevice,
@@ -22,6 +23,7 @@ import {
   scheduleCloudDeletion,
   subscribeToCloudAccount,
   updateCloudProductStatus,
+  verifyCloudAuthUserExists,
 } from './services/firebaseAccountSync';
 import { parseBigAuthUrlParams } from './services/bigEcosystemService';
 
@@ -58,7 +60,6 @@ import {
   PasskeyCredential,
   SecurityQuestion,
   DeletionSchedule,
-  LocalDeviceAccount,
 } from './types/account';
 
 const THEME_STORAGE_KEY = 'big_theme_preference_v1';
@@ -127,9 +128,6 @@ export default function App() {
   const [passkeys, setPasskeys] = useState<PasskeyCredential[]>([]);
   const [questions, setQuestions] = useState<SecurityQuestion[]>([]);
   const [deletionSchedule, setDeletionSchedule] = useState<DeletionSchedule | null>(null);
-  const [deviceAccounts, setDeviceAccounts] = useState<LocalDeviceAccount[]>(() =>
-    getDeviceBoundAccounts()
-  );
   const [isLocked, setIsLocked] = useState<boolean>(false);
 
   // Richiesta Big Connect esterna (?big_auth=authorize&client_id=...)
@@ -168,91 +166,157 @@ export default function App() {
 
   // Ascolto reale stato Firebase Auth & sottoscrizione isolata Firestore
   useEffect(() => {
+    let isEffectActive = true;
+    let activeAuthGeneration = 0;
     let unsubCloud: (() => void) | null = null;
 
+    const resetSignedOutUi = () => {
+      setUser(EMPTY_USER_PROFILE);
+      setProducts([]);
+      setSessions([]);
+      setPasskeys([]);
+      setQuestions([]);
+      setDeletionSchedule(null);
+      setIsLocked(false);
+      setIsEditProfileOpen(false);
+      setIsSecuritySheetOpen(false);
+      setIsDevicesSheetOpen(false);
+      setIsEmailSheetOpen(false);
+      setIsProductDataSheetOpen(false);
+      setManagedProduct(null);
+      setIsChangePasswordOpen(false);
+      setIsManagePasskeysOpen(false);
+      setIsRecoveryQuestionsOpen(false);
+      setRevokingSession(null);
+      setIsDisconnectAllOpen(false);
+      setIsDeleteModalOpen(false);
+    };
+
     const unsubAuth = onAuthStateChanged(auth, async fbUser => {
+      const authGen = ++activeAuthGeneration;
       if (unsubCloud) {
         unsubCloud();
         unsubCloud = null;
       }
 
-      setCloudUser(fbUser);
-      setAuthReady(true);
+      if (!fbUser) {
+        purgeLocalAccountSessionData();
+        setCloudUser(null);
+        resetSignedOutUi();
+        setAuthReady(true);
+        return;
+      }
 
-      if (fbUser) {
-        setUser(prev => ({
-          ...prev,
-          id: fbUser.uid,
-          email: fbUser.email || prev.email,
-          isEmailVerified: Boolean(fbUser.emailVerified),
-        }));
-
-        try {
-          const workspaceResult = await ensureUserCloudWorkspace(fbUser);
-          setDeviceAccounts(getDeviceBoundAccounts());
-
-          if (workspaceResult.status === 'revoked_remotely') {
-            showToast('Questo dispositivo è stato disconnesso da remoto.');
-            return;
-          }
-          if (workspaceResult.status === 'deleted_expired') {
-            showToast('Big Account eliminato definitivamente allo scadere delle 12 ore.');
-            return;
-          }
-
-          unsubCloud = subscribeToCloudAccount(fbUser.uid, {
-            onProfile: cloudProfile => setUser(cloudProfile),
-            onProducts: cloudProducts => setProducts(cloudProducts),
-            onDevices: cloudDevices => setSessions(cloudDevices),
-            onCurrentDeviceRevoked: () => {
-              signOut(auth).catch(() => undefined);
-              showToast('Sessione disconnessa da un altro dispositivo.');
-            },
-            onPasskeys: cloudPasskeys => setPasskeys(cloudPasskeys),
-            onRecoveryQuestions: cloudQuestions => setQuestions(cloudQuestions),
-            onSecurityMeta: () => {
-              // Contatori sincronizzati
-            },
-            onDeletion: schedule => setDeletionSchedule(schedule),
-          });
-
-          if (workspaceResult.status === 'deletion_requires_reauth') {
-            setIsLocked(true);
-            showToast('Finestra di 12 ore conclusa: conferma la password per completare la rimozione.');
-          }
-        } catch (err) {
-          console.error('Errore inizializzazione profilo Firebase:', err);
-          showToast('Connessione al profilo protetto non riuscita.');
+      // Se la sessione arriva dalla cache locale del browser, verifica prima con Firebase Auth
+      // che l'account non sia stato eliminato dalla Console prima di mostrare la dashboard.
+      if (!isRecentlyAuthenticatedInSession(fbUser.uid)) {
+        const stillExistsOnAuth = await verifyCloudAuthUserExists(fbUser, true);
+        if (!isEffectActive || authGen !== activeAuthGeneration) return;
+        if (!stillExistsOnAuth) {
+          purgeLocalAccountSessionData(fbUser.uid);
+          await signOut(auth).catch(() => undefined);
+          setCloudUser(null);
+          resetSignedOutUi();
+          setAuthReady(true);
+          return;
         }
-      } else {
-        setUser(EMPTY_USER_PROFILE);
-        setProducts([]);
-        setSessions([]);
-        setPasskeys([]);
-        setQuestions([]);
-        setDeletionSchedule(null);
-        setIsLocked(false);
-        setIsEditProfileOpen(false);
-        setIsSecuritySheetOpen(false);
-        setIsDevicesSheetOpen(false);
-        setIsEmailSheetOpen(false);
-        setIsProductDataSheetOpen(false);
-        setManagedProduct(null);
-        setIsChangePasswordOpen(false);
-        setIsManagePasskeysOpen(false);
-        setIsRecoveryQuestionsOpen(false);
-        setRevokingSession(null);
-        setIsDisconnectAllOpen(false);
-        setIsDeleteModalOpen(false);
-        setDeviceAccounts(getDeviceBoundAccounts());
+      }
+
+      setUser(prev => ({
+        ...prev,
+        id: fbUser.uid,
+        email: fbUser.email || prev.email,
+        isEmailVerified: Boolean(fbUser.emailVerified),
+      }));
+
+      try {
+        const workspaceResult = await ensureUserCloudWorkspace(fbUser);
+        if (!isEffectActive || authGen !== activeAuthGeneration) return;
+
+        if (workspaceResult.status === 'revoked_remotely') {
+          setCloudUser(null);
+          resetSignedOutUi();
+          setAuthReady(true);
+          showToast('Questo dispositivo è stato disconnesso da remoto.');
+          return;
+        }
+        if (workspaceResult.status === 'deleted_expired') {
+          setCloudUser(null);
+          resetSignedOutUi();
+          setAuthReady(true);
+          showToast('Big Account non più presente su Firebase: sessione chiusa.');
+          return;
+        }
+
+        setCloudUser(fbUser);
+        setAuthReady(true);
+
+        unsubCloud = subscribeToCloudAccount(fbUser.uid, {
+          onProfile: cloudProfile => setUser(cloudProfile),
+          onProducts: cloudProducts => setProducts(cloudProducts),
+          onDevices: cloudDevices => setSessions(cloudDevices),
+          onCurrentDeviceRevoked: () => {
+            signOut(auth).catch(() => undefined);
+            showToast('Sessione disconnessa da un altro dispositivo.');
+          },
+          onAccountDeletedRemotely: () => {
+            signOut(auth).catch(() => undefined);
+            showToast('Big Account eliminato da Firebase: sessione chiusa.');
+          },
+          onPasskeys: cloudPasskeys => setPasskeys(cloudPasskeys),
+          onRecoveryQuestions: cloudQuestions => setQuestions(cloudQuestions),
+          onSecurityMeta: () => {
+            // Contatori sincronizzati
+          },
+          onDeletion: schedule => setDeletionSchedule(schedule),
+        });
+
+        if (workspaceResult.status === 'deletion_requires_reauth') {
+          setIsLocked(true);
+          showToast('Finestra di 12 ore conclusa: conferma la password per completare la rimozione.');
+        }
+      } catch (err) {
+        if (!isEffectActive || authGen !== activeAuthGeneration) return;
+        console.error('Errore inizializzazione profilo Firebase:', err);
+        setCloudUser(fbUser);
+        setAuthReady(true);
+        showToast('Connessione al profilo protetto non riuscita.');
       }
     });
 
     return () => {
+      isEffectActive = false;
+      activeAuthGeneration++;
       unsubAuth();
       if (unsubCloud) unsubCloud();
     };
   }, []);
+
+  // Verifica al ritorno sulla scheda se l'account è stato eliminato da Firebase Console mentre la dashboard era aperta
+  useEffect(() => {
+    if (!cloudUser) return;
+    let lastCheckedAt = 0;
+
+    const revalidateActiveUser = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastCheckedAt < 15_000) return;
+      lastCheckedAt = now;
+      const stillValid = await verifyCloudAuthUserExists(cloudUser, false);
+      if (!stillValid) {
+        purgeLocalAccountSessionData(cloudUser.uid);
+        await signOut(auth).catch(() => undefined);
+        showToast('Big Account non più presente su Firebase: sessione chiusa.');
+      }
+    };
+
+    window.addEventListener('focus', revalidateActiveUser);
+    document.addEventListener('visibilitychange', revalidateActiveUser);
+    return () => {
+      window.removeEventListener('focus', revalidateActiveUser);
+      document.removeEventListener('visibilitychange', revalidateActiveUser);
+    };
+  }, [cloudUser]);
 
   // Esecuzione automatica reale alla scadenza della finestra di sicurezza di 12 ore
   useEffect(() => {
@@ -303,10 +367,6 @@ export default function App() {
     } catch {
       showToast('Errore durante la disconnessione.');
     }
-  };
-
-  const handleSwitchAccount = () => {
-    openAuthModal('login');
   };
 
   const handleSaveProfile = async (
@@ -476,7 +536,6 @@ export default function App() {
           <BigAuthModal
             isOpen={isAuthModalOpen}
             initialMode={authModalMode}
-            deviceAccounts={deviceAccounts}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
           />
@@ -502,7 +561,6 @@ export default function App() {
           <BigAuthModal
             isOpen={isAuthModalOpen}
             initialMode={authModalMode}
-            deviceAccounts={deviceAccounts}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
           />
@@ -527,7 +585,6 @@ export default function App() {
       ) : !cloudUser ? (
         <>
           <BigUnauthenticatedWelcome
-            deviceAccounts={deviceAccounts}
             themePreference={themePreference}
             onChangeTheme={setThemePreference}
             onSecretAdminTrigger={() => setIsAdminRoute(true)}
@@ -544,13 +601,11 @@ export default function App() {
           {/* Intestazione compatta con pillola Big account e menu 4 palline 2x2 con slider tema */}
           <Header
             user={user}
-            accounts={deviceAccounts}
             isCloudAuthenticated={Boolean(cloudUser && authReady)}
             themePreference={themePreference}
             onChangeTheme={setThemePreference}
             onOpenAuth={openAuthModal}
             onSignOutDevice={handleSignOutDevice}
-            onSwitchAccount={handleSwitchAccount}
             onLockDashboard={() => setIsLocked(true)}
             onSecretAdminTrigger={() => setIsAdminRoute(true)}
           />
@@ -597,7 +652,6 @@ export default function App() {
           <BigAuthModal
             isOpen={isAuthModalOpen}
             initialMode={authModalMode}
-            deviceAccounts={deviceAccounts}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
           />
@@ -716,7 +770,6 @@ export default function App() {
             vaultNeedsUnlock={vaultNeedsUnlock}
             onVaultUnlocked={unlocked => {
               setUser(unlocked);
-              setDeviceAccounts(getDeviceBoundAccounts());
             }}
             onSuccess={() => {
               setIsLocked(false);

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="4 4 56 56" fill="none">
+  <defs>
+    <mask id="b-cutout">
+      <rect x="0" y="0" width="64" height="64" fill="white" />
+      <circle cx="46.5" cy="45.5" r="16.2" fill="black" />
+    </mask>
+  </defs>
+
+  <!-- Big "B" calligrafica blu su sfondo completamente trasparente -->
+  <g mask="url(#b-cutout)">
+    <path
+      d="M22.5 36.5 C15 28.5 16.5 12 31.5 12 C43.5 12 45 23 30.5 29.2 C44 31.5 48.5 39.5 41.5 45.8 C34.5 51.5 20.5 50.5 16 44.5"
+      stroke="#005EFF"
+      stroke-width="8.4"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Simbolo account blu notte in basso a destra -->
+  <circle cx="46.5" cy="45.5" r="13.2" fill="#062B63" />
+  <circle cx="46.5" cy="41.0" r="3.6" fill="#FFFFFF" />
+  <path
+    d="M39.5 51.4 C40.1 47.4 42.8 45.6 46.5 45.6 C50.2 45.6 52.9 47.4 53.5 51.4 Z"
+    fill="#FFFFFF"
+  />
+</svg>
