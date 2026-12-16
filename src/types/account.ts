@@ -24,6 +24,8 @@ export interface ProductGrant {
   iconType: 'search' | 'lens' | 'meteo' | 'chat' | 'kitt' | 'translate' | 'school' | 'custom';
   logoUrl?: string;
   status: 'authorized' | 'revoked' | 'pending' | 'not_connected';
+  globalStatus?: 'authorized' | 'revoked';
+  revokedDeviceIds?: string[];
   scopes: string[]; // e.g. ['openid', 'profile', 'email']
   authorizedAt?: string;
   lastUsedAt?: string;

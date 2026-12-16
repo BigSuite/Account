@@ -48,6 +48,7 @@ import {
 import {
   authenticateWithPasskeyQuickLogin,
   clearDevicePasskeyQuickLogin,
+  updateQuickLoginPasskeyName,
 } from './passkeyService';
 import {
   cacheActiveDekForUser,
@@ -1091,6 +1092,8 @@ export function subscribeToCloudAccount(
             iconType: (d.iconType || 'custom') as ProductGrant['iconType'],
             logoUrl: typeof d.logoUrl === 'string' ? d.logoUrl : undefined,
             status: d.status === 'revoked' || isRevokedOnThisDevice ? 'revoked' : 'authorized',
+            globalStatus: d.status === 'revoked' ? 'revoked' : 'authorized',
+            revokedDeviceIds: revokedDevices,
             scopes: ['openid', 'profile'],
             authorizedAt: typeof d.authorizedAt === 'string' ? d.authorizedAt : undefined,
             isPlannedOnly: false,
@@ -1425,6 +1428,40 @@ export async function updateCloudProductStatus(
   }
 }
 
+export async function toggleCloudProductDeviceSession(
+  uid: string,
+  productId: string,
+  deviceId: string,
+  disabled: boolean
+): Promise<void> {
+  const cleanDeviceId = deviceId.trim().slice(0, 128);
+  if (!cleanDeviceId) return;
+  const path = `users/${uid}/products/${productId}`;
+  try {
+    const prodRef = doc(db, 'users', uid, 'products', productId);
+    const snap = await getDoc(prodRef);
+    const existingRevoked =
+      snap.exists() && Array.isArray(snap.data().revokedDeviceIds)
+        ? snap.data().revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+
+    let nextRevoked: string[];
+    if (disabled) {
+      const withoutTarget = existingRevoked.filter((id: string) => id !== cleanDeviceId);
+      nextRevoked = [...withoutTarget.slice(-49), cleanDeviceId];
+    } else {
+      nextRevoked = existingRevoked.filter((id: string) => id !== cleanDeviceId);
+    }
+
+    await updateDoc(prodRef, {
+      revokedDeviceIds: nextRevoked.slice(0, 50),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function renameCloudDevice(
   uid: string,
   deviceId: string,
@@ -1527,14 +1564,19 @@ export async function createCloudPasskey(
 export async function renameCloudPasskey(
   uid: string,
   passkeyId: string,
-  newName: string
+  newName: string,
+  credentialId?: string
 ): Promise<void> {
   const path = `users/${uid}/passkeys/${passkeyId}`;
+  const cleanName = newName.trim().slice(0, 60) || 'Dispositivo';
   try {
     await updateDoc(doc(db, 'users', uid, 'passkeys', passkeyId), {
-      name: newName.trim().slice(0, 60) || 'Dispositivo',
+      name: cleanName,
       updatedAt: serverTimestamp(),
     });
+    if (credentialId) {
+      updateQuickLoginPasskeyName(credentialId, cleanName);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1574,9 +1616,26 @@ export async function deleteCloudPasskey(
   }
 }
 
-export async function signInWithPasskeyToFirebase(targetEmail?: string): Promise<User> {
-  const unlocked = await authenticateWithPasskeyQuickLogin(targetEmail);
-  return signInBigAccountWithFirebase(unlocked.email, unlocked.secret);
+export async function signInWithPasskeyToFirebase(
+  target?: string | { credentialId?: string; email?: string }
+): Promise<User> {
+  const unlocked = await authenticateWithPasskeyQuickLogin(target);
+  try {
+    return await signInBigAccountWithFirebase(unlocked.email, unlocked.secret);
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    if (
+      code === 'auth/user-not-found' ||
+      code === 'auth/user-disabled' ||
+      code === 'auth/invalid-credential'
+    ) {
+      clearDevicePasskeyQuickLogin(unlocked.uid, unlocked.credentialId);
+    }
+    throw err;
+  }
 }
 
 export async function saveCloudRecoveryQuestion(

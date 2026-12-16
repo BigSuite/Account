@@ -22,6 +22,7 @@ import {
   saveCloudProfile,
   scheduleCloudDeletion,
   subscribeToCloudAccount,
+  toggleCloudProductDeviceSession,
   updateCloudProductStatus,
   verifyCloudAuthUserExists,
 } from './services/firebaseAccountSync';
@@ -421,6 +422,22 @@ export default function App() {
     showToast(`Dispositivo rinominato in «${newName}»`);
   };
 
+  const handleToggleProductDeviceSession = async (
+    productId: string,
+    deviceId: string,
+    disabled: boolean
+  ) => {
+    if (!cloudUser) return;
+    const targetProduct = products.find(p => p.id === productId);
+    const targetDevice = sessions.find(s => s.id === deviceId);
+    await toggleCloudProductDeviceSession(cloudUser.uid, productId, deviceId, disabled);
+    showToast(
+      disabled
+        ? `Sessione su ${targetDevice?.deviceName || 'dispositivo'} disabilitata per ${targetProduct?.name || 'la piattaforma'}`
+        : `Sessione su ${targetDevice?.deviceName || 'dispositivo'} riattivata per ${targetProduct?.name || 'la piattaforma'}`
+    );
+  };
+
   const handleConfirmRevokeSession = async () => {
     if (!cloudUser || !revokingSession) return;
     await revokeCloudDevice(cloudUser.uid, revokingSession.id);
@@ -457,12 +474,16 @@ export default function App() {
     // Le sottoscrizioni in tempo reale aggiornano passkey e domande automaticamente
   };
 
+  const activeManagedProduct = managedProduct
+    ? products.find(p => p.id === managedProduct.id) ?? managedProduct
+    : null;
+
   const activeMorph: ActiveTileMorph = isEditProfileOpen
     ? 'morph-profile'
     : isSecuritySheetOpen
     ? 'morph-security'
-    : managedProduct
-    ? `morph-product-${managedProduct.id}`
+    : activeManagedProduct
+    ? `morph-product-${activeManagedProduct.id}`
     : isEmailSheetOpen
     ? 'morph-email'
     : isDevicesSheetOpen
@@ -700,11 +721,14 @@ export default function App() {
           />
 
           <ManageProductModal
-            product={managedProduct}
-            isOpen={Boolean(managedProduct)}
+            product={activeManagedProduct}
+            sessions={sessions}
+            isOpen={Boolean(activeManagedProduct)}
             onClose={() => setManagedProduct(null)}
             onRevoke={handleRevokeProduct}
             onRestore={handleRestoreProduct}
+            onRenameDevice={handleRenameDevice}
+            onToggleDeviceSession={handleToggleProductDeviceSession}
           />
 
           <ChangePasswordModal

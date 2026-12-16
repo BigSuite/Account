@@ -24,7 +24,6 @@ import {
   verifyCurrentPasswordForSensitiveAction,
 } from '../../services/firebaseAccountSync';
 import {
-  clearDevicePasskeyQuickLogin,
   createWebAuthnPasskey,
   diagnosePasskeySupport,
   enrollPasskeyQuickLoginWithPrf,
@@ -266,7 +265,8 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       if (!isCloudAuthenticated || !uid) {
         throw new Error('Accedi prima al tuo Big Account.');
       }
-      await renameCloudPasskey(uid, id, trimmed);
+      const targetPasskey = passkeys.find(p => p.id === id);
+      await renameCloudPasskey(uid, id, trimmed, targetPasskey?.credentialId);
       setEditingId(null);
       setEditName('');
       onRefresh();
@@ -496,22 +496,9 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                   {isCloudAuthenticated && uid && !isLegacyDummy && (
                     <div className="flex items-center justify-between pt-1.5 border-t border-slate-900/[0.06] dark:border-white/[0.06]">
                       {hasQuick ? (
-                        <>
-                          <span className="text-[11px] text-slate-600 dark:text-[#A8B3C5]">
-                            Accesso 1-Tap attivo su questo browser
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              clearDevicePasskeyQuickLogin(uid, pk.credentialId);
-                              setVaultVersion(v => v + 1);
-                              setStatusMessage('Accesso 1-Tap disattivato su questo dispositivo.');
-                            }}
-                            className="text-[11px] font-medium text-slate-500 hover:text-[#C7353F] dark:text-[#A8B3C5]"
-                          >
-                            Scollega da questo browser
-                          </button>
-                        </>
+                        <span className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium">
+                          Accesso 1-Tap sempre attivo su questo dispositivo
+                        </span>
                       ) : (
                         <>
                           <span className="text-[11px] text-slate-600 dark:text-[#A8B3C5]">

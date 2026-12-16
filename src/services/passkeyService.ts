@@ -53,6 +53,7 @@ export interface QuickLoginVaultEntry {
   uid: string;
   email: string;
   displayName: string;
+  passkeyName?: string;
   credentialId: string;
   rpId: string;
   saltB64: string;
@@ -662,6 +663,24 @@ export function clearDevicePasskeyQuickLogin(uid?: string, credentialId?: string
   }
 }
 
+export function updateQuickLoginPasskeyName(credentialId: string, passkeyName: string): void {
+  if (typeof window === 'undefined' || !credentialId) return;
+  try {
+    const raw = localStorage.getItem(QUICK_LOGIN_VAULT_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as QuickLoginVaultEntry[];
+    if (!Array.isArray(parsed)) return;
+    const trimmed = passkeyName.trim().slice(0, 60);
+    if (!trimmed) return;
+    const next = parsed.map(entry =>
+      entry && entry.credentialId === credentialId ? { ...entry, passkeyName: trimmed } : entry
+    );
+    localStorage.setItem(QUICK_LOGIN_VAULT_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage error
+  }
+}
+
 export async function enrollPasskeyQuickLoginWithPrf(params: {
   uid: string;
   email: string;
@@ -709,6 +728,7 @@ export async function enrollPasskeyQuickLoginWithPrf(params: {
     uid: params.uid,
     email: params.email.trim(),
     displayName: params.displayName,
+    passkeyName: params.passkey.name || 'Passkey su questo dispositivo',
     credentialId: params.passkey.credentialId,
     rpId: status.rpId,
     saltB64: bufferToBase64Url(salt),
@@ -718,32 +738,41 @@ export async function enrollPasskeyQuickLoginWithPrf(params: {
   };
 
   const existing = getQuickLoginVaultEntries().filter(
-    e => e.credentialId !== entry.credentialId && e.uid !== entry.uid
+    e => e.credentialId !== entry.credentialId
   );
-  localStorage.setItem(QUICK_LOGIN_VAULT_KEY, JSON.stringify([entry, ...existing].slice(0, 6)));
+  localStorage.setItem(QUICK_LOGIN_VAULT_KEY, JSON.stringify([entry, ...existing].slice(0, 8)));
 }
 
-export async function authenticateWithPasskeyQuickLogin(targetEmail?: string): Promise<{
+export async function authenticateWithPasskeyQuickLogin(
+  target?: string | { credentialId?: string; email?: string }
+): Promise<{
   email: string;
   secret: string;
   uid: string;
   credentialId: string;
 }> {
-  const cleanEmail = (targetEmail || '').trim().toLowerCase();
-  if (!cleanEmail) {
-    throw new PasskeyError(
-      'no_passkey',
-      'Inserisci prima la tua email per accedere con la passkey associata.'
-    );
-  }
+  const credentialId = typeof target === 'object' && target !== null ? target.credentialId : undefined;
+  const rawEmail = typeof target === 'string' ? target : target?.email;
+  const cleanEmail = (rawEmail || '').trim().toLowerCase();
 
   const entries = getQuickLoginVaultEntries();
-  const entry = entries.find(e => e.email.toLowerCase() === cleanEmail);
+  let entry: QuickLoginVaultEntry | undefined;
+
+  if (credentialId) {
+    entry = entries.find(e => e.credentialId === credentialId);
+  } else if (cleanEmail) {
+    entry = entries.find(e => e.email.toLowerCase() === cleanEmail);
+  } else {
+    throw new PasskeyError(
+      'no_passkey',
+      'Seleziona una delle passkey salvate su questo dispositivo per accedere.'
+    );
+  }
 
   if (!entry) {
     throw new PasskeyError(
       'no_passkey',
-      'Nessuna passkey con accesso rapido 1-Tap collegata a questa email su questo dispositivo. Accedi con la password e configura la passkey da Sicurezza e Passkey.'
+      'Passkey non trovata tra quelle salvate su questo dispositivo. Accedi con email e password oppure configura la passkey da Sicurezza e Passkey.'
     );
   }
 

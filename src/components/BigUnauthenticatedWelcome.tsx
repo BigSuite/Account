@@ -30,9 +30,13 @@ import {
   signInBigAccountWithFirebase,
   signInWithPasskeyToFirebase,
 } from '../services/firebaseAccountSync';
-import { PasskeyError } from '../services/passkeyService';
+import {
+  getQuickLoginVaultEntries,
+  PasskeyError,
+  QuickLoginVaultEntry,
+} from '../services/passkeyService';
 
-type WelcomeView = 'menu' | 'login' | 'register' | 'recovery';
+type WelcomeView = 'menu' | 'login' | 'passkeys' | 'register' | 'recovery';
 
 interface BigUnauthenticatedWelcomeProps {
   themePreference: ThemePreference;
@@ -80,7 +84,10 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
   const [isPasskeyIframeBlocked, setIsPasskeyIframeBlocked] = useState(false);
   const [recoverySent, setRecoverySent] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const loginEmailInputRef = useRef<HTMLInputElement | null>(null);
+  const [activePasskeyCredId, setActivePasskeyCredId] = useState<string | null>(null);
+  const [savedPasskeys, setSavedPasskeys] = useState<QuickLoginVaultEntry[]>(() =>
+    getQuickLoginVaultEntries()
+  );
 
   // Trigger segreto 5 tap sulla pillola Big account
   const secretTapCountRef = useRef(0);
@@ -136,36 +143,33 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
     setIsProviderDisabled(false);
     setIsPasskeyIframeBlocked(false);
     setRecoverySent(false);
+    setActivePasskeyCredId(null);
+    setSavedPasskeys(getQuickLoginVaultEntries());
     if (prefillEmail !== undefined) {
       setEmail(prefillEmail);
     }
   };
 
-  const handlePasskeySignIn = async () => {
+  const handleSelectSavedPasskey = async (entry: QuickLoginVaultEntry) => {
     setError('');
     setIsProviderDisabled(false);
     setIsPasskeyIframeBlocked(false);
-
-    const submittedEmail = (loginEmailInputRef.current?.value ?? email).trim();
-    if (submittedEmail !== email) setEmail(submittedEmail);
-    if (!submittedEmail) {
-      setError('Inserisci prima la tua email per accedere con la passkey associata.');
-      loginEmailInputRef.current?.focus();
-      return;
-    }
-
+    setActivePasskeyCredId(entry.credentialId);
     setIsSubmitting(true);
+
     try {
-      await signInWithPasskeyToFirebase(submittedEmail);
+      await signInWithPasskeyToFirebase({ credentialId: entry.credentialId });
       onSuccess('Accesso biometrico con Passkey completato!');
     } catch (err) {
       if (err instanceof PasskeyError && err.code === 'iframe_blocked') {
         setIsPasskeyIframeBlocked(true);
       }
+      setSavedPasskeys(getQuickLoginVaultEntries());
       const mapped = mapFirebaseAuthError(err);
       setError(mapped.message);
       setIsProviderDisabled(Boolean(mapped.isProviderDisabled));
     } finally {
+      setActivePasskeyCredId(null);
       setIsSubmitting(false);
     }
   };
@@ -485,11 +489,11 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
               <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-900/[0.08] dark:border-white/[0.08]">
                 <button
                   type="button"
-                  onClick={() => switchView('menu')}
+                  onClick={() => switchView(view === 'passkeys' ? 'login' : 'menu')}
                   className="min-h-[40px] inline-flex items-center gap-1.5 text-xs font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
                 >
                   <ArrowLeft className="w-4 h-4" />
-                  <span>Torna al menù</span>
+                  <span>{view === 'passkeys' ? 'Torna a Email e password' : 'Torna al menù'}</span>
                 </button>
 
                 {view !== 'recovery' && (
@@ -498,7 +502,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                       type="button"
                       onClick={() => switchView('login')}
                       className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
-                        view === 'login'
+                        view === 'login' || view === 'passkeys'
                           ? 'bg-white dark:bg-[#0066FF] text-[#062B63] dark:text-white shadow-xs'
                           : 'text-slate-600 dark:text-[#B8C2D1]'
                       }`}
@@ -527,7 +531,7 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                       Bentornato!
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
-                      Inserisci la tua email, poi usa la password o accedi con Passkey.
+                      Scegli se accedere con email e password oppure con una passkey salvata.
                     </p>
                   </div>
 
@@ -539,7 +543,6 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                       Email di accesso / recupero
                     </label>
                     <input
-                      ref={loginEmailInputRef}
                       id="welcome-login-email"
                       name="email"
                       type="email"
@@ -636,13 +639,111 @@ export const BigUnauthenticatedWelcome: React.FC<BigUnauthenticatedWelcomeProps>
                   <button
                     type="button"
                     disabled={isSubmitting}
-                    onClick={() => handlePasskeySignIn()}
-                    className="w-full min-h-[44px] bg-slate-900/[0.05] hover:bg-slate-900/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-900/10 dark:border-white/10 text-slate-900 dark:text-white font-semibold rounded-xl text-xs flex items-center justify-center gap-2 transition-colors disabled:opacity-50"
+                    onClick={() => switchView('passkeys')}
+                    className="w-full min-h-[46px] bg-slate-900/[0.05] hover:bg-slate-900/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-slate-900/10 dark:border-white/10 text-slate-900 dark:text-white font-semibold rounded-xl text-xs flex items-center justify-between px-4 transition-colors disabled:opacity-50"
                   >
-                    <Fingerprint className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
-                    <span>Accedi con Passkey (Impronta o Viso)</span>
+                    <span className="flex items-center gap-2">
+                      <Fingerprint className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF]" />
+                      <span>Accedi con Passkey (Impronta o Viso)</span>
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-slate-500 dark:text-[#A8B3C5]" />
                   </button>
                 </form>
+              )}
+
+              {view === 'passkeys' && (
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                      Passkey salvate su questo dispositivo:
+                    </h2>
+                    <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
+                      Seleziona la tua passkey e conferma con impronta, volto o PIN per entrare nella dashboard.
+                    </p>
+                  </div>
+
+                  {savedPasskeys.length === 0 ? (
+                    <div className="p-4 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/10 dark:border-white/10 text-center space-y-2.5">
+                      <Fingerprint className="w-7 h-7 text-slate-400 dark:text-[#9AA5B7] mx-auto" />
+                      <p className="text-sm font-semibold text-slate-800 dark:text-white">
+                        Nessuna passkey salvata su questo dispositivo
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
+                        Per attivarla, accedi prima con email e password e crea una passkey nella sezione Sicurezza e Passkey.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => switchView('login')}
+                        className="mt-1 w-full min-h-[42px] bg-[#0066FF] hover:bg-blue-600 text-white font-semibold rounded-xl text-xs transition-colors"
+                      >
+                        Accedi con Email e password
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {savedPasskeys.map(entry => {
+                        const isVerifyingThis = activePasskeyCredId === entry.credentialId;
+                        return (
+                          <button
+                            key={entry.credentialId}
+                            type="button"
+                            disabled={isSubmitting}
+                            onClick={() => handleSelectSavedPasskey(entry)}
+                            className="w-full p-3.5 rounded-2xl big-tile-glass hover:border-[#0066FF]/45 dark:hover:border-[#7EB2FF]/45 text-left transition-all active:scale-[0.99] disabled:opacity-60 space-y-2"
+                          >
+                            {/* Account scritto sopra */}
+                            <div className="pb-2 border-b border-slate-900/[0.07] dark:border-white/[0.08]">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                                {entry.displayName || 'Big Account'}
+                              </p>
+                              <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">
+                                {entry.email}
+                              </p>
+                            </div>
+
+                            {/* Passkey salvata sotto */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div className="w-8 h-8 rounded-lg bg-[#0066FF]/12 text-[#0066FF] dark:text-[#7EB2FF] flex items-center justify-center shrink-0">
+                                  <Fingerprint className="w-4 h-4" />
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] truncate">
+                                    {entry.passkeyName || 'Passkey su questo dispositivo'}
+                                  </p>
+                                  <p className="text-[11px] text-[#0066FF] dark:text-[#7EB2FF]">
+                                    {isVerifyingThis ? 'Conferma in corso...' : 'Tocca per accedere'}
+                                  </p>
+                                </div>
+                              </div>
+                              <ArrowRight className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF] shrink-0" />
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {error && (
+                    <div className="p-3 bg-red-500/12 border border-red-500/25 rounded-xl text-xs text-[#C7353F] dark:text-red-300 space-y-1.5">
+                      <div className="flex items-start gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>{error}</span>
+                      </div>
+                      {isPasskeyIframeBlocked && typeof window !== 'undefined' && (
+                        <a
+                          href={window.location.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 font-semibold underline text-[#0066FF] dark:text-[#7EB2FF] pl-6"
+                        >
+                          <span>Apri Big Account in una nuova scheda</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
 
               {view === 'register' && (

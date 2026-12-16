@@ -293,7 +293,13 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                             {product.name}
                           </p>
                           <p className="text-[12.5px] text-slate-600 dark:text-[#A8B3C5] leading-snug mt-0.5">
-                            {isAuthorized ? 'Accesso autorizzato' : 'Accesso sospeso'}
+                            {!isAuthorized
+                              ? product.globalStatus === 'authorized'
+                                ? 'Disabilitato su questo dispositivo'
+                                : 'Accesso sospeso'
+                              : (product.revokedDeviceIds?.length ?? 0) > 0
+                              ? `Attivo · ${product.revokedDeviceIds!.length} dis. disab.`
+                              : 'Accesso autorizzato'}
                           </p>
                         </div>
                       </div>
