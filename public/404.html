@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Big Account — Reindirizzamento…</title>
+  <script>
+    (function () {
+      var loc = window.location;
+      var pathname = loc.pathname || '/';
+      var baseMatch = pathname.match(/^(\/account)(?:\/|$)/i);
+      var basePath = baseMatch ? baseMatch[1] + '/' : '/';
+      var remainder = pathname.slice(basePath.length).replace(/^\/+/, '');
+      var decoded = remainder;
+      try {
+        decoded = decodeURIComponent(remainder);
+      } catch (e) {}
+
+      var search = loc.search || '';
+      var hash = loc.hash || '';
+
+      if (!search && decoded) {
+        var qIdx = decoded.indexOf('?');
+        if (qIdx !== -1) {
+          search = decoded.slice(qIdx);
+        } else {
+          var paramMatch = decoded.match(/(?:big_auth|client_id)=.*/i);
+          if (paramMatch) {
+            search = '?' + paramMatch[0];
+          } else if (/^(?:authorize|connect|login|auth)\b/i.test(decoded)) {
+            search = '?big_auth=authorize';
+          }
+        }
+      } else if (search && /^(?:authorize|connect|auth)\b/i.test(decoded) && search.indexOf('big_auth=') === -1) {
+        search = '?big_auth=authorize&' + search.replace(/^\?/, '');
+      }
+
+      var target = loc.origin + basePath + search + hash;
+      if (target !== loc.href) {
+        loc.replace(target);
+      }
+    })();
+  </script>
+</head>
+<body></body>
+</html>

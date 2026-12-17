@@ -1,4 +1,5 @@
 import { PasskeyCredential } from '../types/account';
+import { maskEmail } from './cryptoVault';
 
 const QUICK_LOGIN_VAULT_KEY = 'big_passkey_quicklogin_vault_v1';
 
@@ -726,7 +727,7 @@ export async function enrollPasskeyQuickLoginWithPrf(params: {
 
   const entry: QuickLoginVaultEntry = {
     uid: params.uid,
-    email: params.email.trim(),
+    email: maskEmail(params.email),
     displayName: params.displayName,
     passkeyName: params.passkey.name || 'Passkey su questo dispositivo',
     credentialId: params.passkey.credentialId,

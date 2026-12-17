@@ -60,6 +60,67 @@ export function generateRandomDek(): Uint8Array {
   return bytes;
 }
 
+const BLINDED_AUTH_DOMAIN = 'vault.bigsuite.id';
+const BLINDED_AUTH_PEPPER = 'big-account-blinded-auth-identifier-v1';
+
+export function isBlindedAuthEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return /^ba_[0-9a-f]{32}@vault\.bigsuite\.id$/i.test(email.trim());
+}
+
+/**
+ * Deriva un identificativo deterministico e irreversibile (PBKDF2-SHA256) da usare su Firebase Authentication
+ * al posto dell'email reale, così la Console Firebase non mostra mai gli indirizzi email degli utenti.
+ */
+export async function deriveBlindedAuthEmail(realEmail: string): Promise<string> {
+  const normalized = realEmail.trim().toLowerCase();
+  const enc = new TextEncoder();
+  const material = await crypto.subtle.importKey(
+    'raw',
+    toExactBuffer(enc.encode(normalized)),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(enc.encode(BLINDED_AUTH_PEPPER)),
+      iterations: 50000,
+      hash: 'SHA-256',
+    },
+    material,
+    128
+  );
+  const bytes = new Uint8Array(bits);
+  const hex = Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `ba_${hex}@${BLINDED_AUTH_DOMAIN}`;
+}
+
+export function maskEmail(email?: string | null): string {
+  const clean = (email || '').trim();
+  if (!clean || isBlindedAuthEmail(clean)) return 'Email privata cifrata';
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 0) return 'Email privata';
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx + 1);
+  if (!domain) return 'Email privata';
+  const maskedLocal =
+    local.length <= 2
+      ? `${local.charAt(0)}***`
+      : `${local.charAt(0)}***${local.charAt(local.length - 1)}`;
+  const dotIdx = domain.indexOf('.');
+  const domainName = dotIdx > 0 ? domain.slice(0, dotIdx) : domain;
+  const domainTld = dotIdx > 0 ? domain.slice(dotIdx) : '';
+  const maskedDomain =
+    domainName.length <= 2
+      ? `${domainName.charAt(0)}***${domainTld}`
+      : `${domainName.charAt(0)}***${domainTld}`;
+  return `${maskedLocal}@${maskedDomain}`;
+}
+
 async function deriveKekFromSecret(secret: string, salt: Uint8Array, normalize = false): Promise<CryptoKey> {
   const effectiveSecret = normalize ? secret.trim().toLowerCase() : secret;
   const enc = new TextEncoder().encode(effectiveSecret);

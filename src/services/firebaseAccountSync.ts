@@ -54,10 +54,13 @@ import {
   cacheActiveDekForUser,
   clearCachedDekForUser,
   decryptProfileWithDek,
+  deriveBlindedAuthEmail,
   EncryptedPiiPayload,
   encryptProfileWithDek,
   generateRandomDek,
   getCachedDekForUser,
+  isBlindedAuthEmail,
+  maskEmail,
   unwrapDekWithSecret,
   wrapDekWithSecret,
 } from './cryptoVault';
@@ -242,6 +245,7 @@ export function validateMinimumAge(
 export interface InitialCloudProfileSeed {
   firstName: string;
   lastName: string;
+  email?: string;
   birthDate: string;
   gender: string;
 }
@@ -323,6 +327,13 @@ async function sendAuthEmailWithFallback(
   }
 }
 
+export const RECOVERY_QUESTIONS_OPTIONS: string[] = [
+  'Qual è il nome della tua prima scuola?',
+  'In quale città sono nati i tuoi genitori?',
+  'Qual era il tuo primo animale domestico?',
+  "Qual è il tuo libro o film d'infanzia preferito?",
+];
+
 export async function registerBigAccountWithFirebase(params: {
   firstName: string;
   lastName: string;
@@ -330,30 +341,37 @@ export async function registerBigAccountWithFirebase(params: {
   password: string;
   birthDate: string;
   gender: string;
+  recoveryQuestion?: { questionText: string; answer: string };
 }): Promise<User> {
-  const cleanEmail = params.email.trim();
+  const cleanEmail = params.email.trim().slice(0, 160);
   const cleanFirst = params.firstName.trim().slice(0, 60);
   const cleanLast = params.lastName.trim().slice(0, 60);
   const emailKey = cleanEmail.toLowerCase();
+  const blindedAuthEmail = await deriveBlindedAuthEmail(cleanEmail);
+  const blindedKey = blindedAuthEmail.toLowerCase();
 
   const seed: InitialCloudProfileSeed = {
     firstName: cleanFirst,
     lastName: cleanLast,
+    email: cleanEmail,
     birthDate: params.birthDate,
     gender: params.gender,
   };
 
   // Prenotiamo seed e password PRIMA di creare l'utente Auth così onAuthStateChanged riceve subito i dati completi
+  pendingRegistrationSecrets.set(blindedKey, { seed, password: params.password });
   pendingRegistrationSecrets.set(emailKey, { seed, password: params.password });
 
   try {
     auth.languageCode = 'it';
-    const cred = await createUserWithEmailAndPassword(auth, cleanEmail, params.password);
+    const cred = await createUserWithEmailAndPassword(auth, blindedAuthEmail, params.password);
     markRecentlyAuthenticated(cred.user.uid);
 
-    await sendAuthEmailWithFallback(settings => sendEmailVerification(cred.user, settings)).catch(
-      () => undefined
-    );
+    if (!isBlindedAuthEmail(cred.user.email)) {
+      await sendAuthEmailWithFallback(settings => sendEmailVerification(cred.user, settings)).catch(
+        () => undefined
+      );
+    }
 
     await ensureUserCloudWorkspace(cred.user, {
       seed,
@@ -361,8 +379,16 @@ export async function registerBigAccountWithFirebase(params: {
       activateDevice: true,
     });
 
+    if (params.recoveryQuestion?.answer.trim()) {
+      await saveCloudRecoveryQuestion(cred.user.uid, {
+        questionText: params.recoveryQuestion.questionText,
+        answer: params.recoveryQuestion.answer.trim(),
+      });
+    }
+
     return cred.user;
   } finally {
+    pendingRegistrationSecrets.delete(blindedKey);
     pendingRegistrationSecrets.delete(emailKey);
   }
 }
@@ -373,10 +399,30 @@ export async function signInBigAccountWithFirebase(
 ): Promise<User> {
   const cleanEmail = email.trim();
   const emailKey = cleanEmail.toLowerCase();
+  const blindedAuthEmail = await deriveBlindedAuthEmail(cleanEmail);
+  const blindedKey = blindedAuthEmail.toLowerCase();
+  pendingLoginPasswords.set(blindedKey, password);
   pendingLoginPasswords.set(emailKey, password);
 
   try {
-    const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    let cred;
+    try {
+      cred = await signInWithEmailAndPassword(auth, blindedAuthEmail, password);
+    } catch (primaryErr) {
+      const code =
+        typeof primaryErr === 'object' && primaryErr !== null && 'code' in primaryErr
+          ? String((primaryErr as { code?: string }).code || '')
+          : '';
+      if (
+        !isBlindedAuthEmail(cleanEmail) &&
+        (code === 'auth/user-not-found' || code === 'auth/invalid-credential')
+      ) {
+        cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+      } else {
+        throw primaryErr;
+      }
+    }
+
     markRecentlyAuthenticated(cred.user.uid);
     const result = await ensureUserCloudWorkspace(cred.user, {
       password,
@@ -389,20 +435,39 @@ export async function signInBigAccountWithFirebase(
     }
     return cred.user;
   } finally {
+    pendingLoginPasswords.delete(blindedKey);
     pendingLoginPasswords.delete(emailKey);
   }
 }
 
 export async function sendBigAccountRecoveryEmail(email: string): Promise<void> {
-  await sendAuthEmailWithFallback(settings =>
-    sendPasswordResetEmail(auth, email.trim(), settings)
-  );
+  try {
+    await sendAuthEmailWithFallback(settings =>
+      sendPasswordResetEmail(auth, email.trim(), settings)
+    );
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    if (code === 'auth/user-not-found') {
+      throw new Error(
+        'Per privacy la tua email reale non viene salvata su Firebase Authentication: usa la Passkey o le Domande di recupero configurate per sbloccare questo account.'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function resendBigEmailVerificationWithPassword(currentPassword: string): Promise<void> {
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.email) {
     throw new Error('Devi prima accedere al tuo Big Account.');
+  }
+  if (isBlindedAuthEmail(currentUser.email)) {
+    throw new Error(
+      'Questo account protegge la tua email a privacy totale (non esposta su Firebase Auth): non richiede verifica esterna.'
+    );
   }
   await verifyCurrentPasswordForSensitiveAction(currentPassword);
   await sendAuthEmailWithFallback(settings => sendEmailVerification(currentUser, settings));
@@ -585,10 +650,12 @@ export async function unlockEncryptedProfileVault(params: {
     });
   }
 
+  const blinded = isBlindedAuthEmail(currentUser.email);
+  const safeFallbackEmail = blinded ? '' : currentUser.email || '';
   const fullName = `${pii.firstName} ${pii.lastName}`.trim() || 'Utente Big';
   rememberAccountOnThisDevice({
     id: params.uid,
-    email: pii.email || currentUser.email || '',
+    email: maskEmail(pii.email || safeFallbackEmail),
     displayName: fullName,
     avatarUrl: pii.avatarUrl,
     lastActiveAt: new Date().toISOString(),
@@ -599,8 +666,9 @@ export async function unlockEncryptedProfileVault(params: {
     id: params.uid,
     firstName: pii.firstName,
     lastName: pii.lastName,
-    email: pii.email || currentUser.email || '',
-    isEmailVerified: Boolean(currentUser.emailVerified),
+    email: pii.email || safeFallbackEmail,
+    isEmailVerified: blinded ? true : Boolean(currentUser.emailVerified),
+    isEmailPrivate: blinded,
     birthDate: pii.birthDate,
     gender: pii.gender,
     avatarUrl: pii.avatarUrl,
@@ -633,7 +701,7 @@ export async function reinitializeEncryptedProfileVault(params: {
   const pii: EncryptedPiiPayload = {
     firstName: params.firstName.trim().slice(0, 60) || 'Utente',
     lastName: params.lastName.trim().slice(0, 60) || 'Big',
-    email: (currentUser.email || '').slice(0, 160),
+    email: isBlindedAuthEmail(currentUser.email) ? '' : (currentUser.email || '').slice(0, 160),
     birthDate: /^\d{4}-\d{2}-\d{2}$/.test(params.birthDate) ? params.birthDate : '2000-01-01',
     gender: params.gender.trim().slice(0, 40) || 'Preferisco non specificare',
   };
@@ -774,6 +842,9 @@ export async function ensureUserCloudWorkspace(
       }
 
       let resolvedDisplayName = 'Utente Big';
+      let resolvedEmail = isBlindedAuthEmail(firebaseUser.email)
+        ? ''
+        : (firebaseUser.email || '').slice(0, 160);
       let resolvedAvatarUrl: string | undefined;
 
       if (!profileSnap.exists()) {
@@ -784,7 +855,8 @@ export async function ensureUserCloudWorkspace(
           (effectiveSeed?.lastName || fallbackNames.lastName).trim().slice(0, 60) || 'Big';
         resolvedDisplayName = `${firstName} ${lastName}`.trim();
 
-        const email = (firebaseUser.email || '').slice(0, 160);
+        const email = (effectiveSeed?.email || resolvedEmail).trim().slice(0, 160);
+        resolvedEmail = email;
         const birthDate =
           effectiveSeed?.birthDate && /^\d{4}-\d{2}-\d{2}$/.test(effectiveSeed.birthDate)
             ? effectiveSeed.birthDate
@@ -829,10 +901,13 @@ export async function ensureUserCloudWorkspace(
             try {
               const pii = await decryptProfileWithDek(dek, String(pData.iv), String(pData.ciphertext));
               resolvedDisplayName = `${pii.firstName} ${pii.lastName}`.trim() || 'Utente Big';
+              resolvedEmail = pii.email || resolvedEmail;
               resolvedAvatarUrl = pii.avatarUrl;
 
               const authEmail = (firebaseUser.email || '').trim();
-              const needsEmailSync = Boolean(authEmail && authEmail !== pii.email);
+              const needsEmailSync = Boolean(
+                authEmail && !isBlindedAuthEmail(authEmail) && authEmail !== pii.email
+              );
               const needsVerifySync = Boolean(firebaseUser.emailVerified) !== Boolean(pData.isEmailVerified);
 
               if (needsEmailSync) {
@@ -868,10 +943,14 @@ export async function ensureUserCloudWorkspace(
           }
         } else {
           // Migrazione automatica trasparente dei vecchi profili in chiaro -> vault cifrato v1
+          const rawLegacyEmail = String(
+            (!isBlindedAuthEmail(firebaseUser.email) ? firebaseUser.email : '') || pData.email || ''
+          ).slice(0, 160);
+          resolvedEmail = rawLegacyEmail;
           const legacyPii: EncryptedPiiPayload = {
             firstName: String(pData.firstName || 'Utente').slice(0, 60),
             lastName: String(pData.lastName || 'Big').slice(0, 60),
-            email: String(firebaseUser.email || pData.email || '').slice(0, 160),
+            email: rawLegacyEmail,
             birthDate:
               typeof pData.birthDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(pData.birthDate)
                 ? pData.birthDate
@@ -959,7 +1038,7 @@ export async function ensureUserCloudWorkspace(
 
       rememberAccountOnThisDevice({
         id: uid,
-        email: firebaseUser.email || '',
+        email: maskEmail(resolvedEmail),
         displayName: resolvedDisplayName,
         ...(resolvedAvatarUrl ? { avatarUrl: resolvedAvatarUrl } : {}),
         lastActiveAt: new Date().toISOString(),
@@ -1011,6 +1090,8 @@ export function subscribeToCloudAccount(
     async snap => {
       if (!snap.exists()) return;
       const d = snap.data();
+      const blinded = isBlindedAuthEmail(auth.currentUser?.email);
+      const safeFallbackEmail = blinded ? '' : auth.currentUser?.email || '';
 
       if (d.vaultVersion === 1) {
         const dek = getCachedDekForUser(uid);
@@ -1021,8 +1102,9 @@ export function subscribeToCloudAccount(
               id: uid,
               firstName: pii.firstName,
               lastName: pii.lastName,
-              email: pii.email || auth.currentUser?.email || '',
-              isEmailVerified: Boolean(d.isEmailVerified),
+              email: pii.email || safeFallbackEmail,
+              isEmailVerified: blinded ? true : Boolean(d.isEmailVerified),
+              isEmailPrivate: blinded,
               birthDate: pii.birthDate,
               gender: pii.gender,
               avatarUrl: pii.avatarUrl,
@@ -1041,8 +1123,9 @@ export function subscribeToCloudAccount(
           id: uid,
           firstName: 'Profilo',
           lastName: 'Protetto',
-          email: auth.currentUser?.email || '',
-          isEmailVerified: Boolean(d.isEmailVerified),
+          email: '',
+          isEmailVerified: blinded ? true : Boolean(d.isEmailVerified),
+          isEmailPrivate: blinded,
           birthDate: '2000-01-01',
           gender: 'Preferisco non specificare',
           vaultState: 'needs_password_or_recovery',
@@ -1057,8 +1140,9 @@ export function subscribeToCloudAccount(
         id: uid,
         firstName: String(d.firstName || 'Utente'),
         lastName: String(d.lastName || 'Big'),
-        email: String(d.email || auth.currentUser?.email || ''),
-        isEmailVerified: Boolean(d.isEmailVerified),
+        email: String(d.email || safeFallbackEmail),
+        isEmailVerified: blinded ? true : Boolean(d.isEmailVerified),
+        isEmailPrivate: blinded,
         birthDate: String(d.birthDate || '2000-01-01'),
         gender: String(d.gender || 'Preferisco non specificare'),
         avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : undefined,
@@ -1279,9 +1363,20 @@ export async function saveCloudProfile(
       throw new Error('Sessione non attiva.');
     }
 
+    const blinded = isBlindedAuthEmail(activeUser.email);
+    let updatedVaultEmail: string | undefined;
+
     if (updates.email !== undefined) {
       const nextEmail = updates.email.trim().slice(0, 160);
-      if (nextEmail && nextEmail !== activeUser.email) {
+      if (blinded) {
+        if (nextEmail && nextEmail !== currentProfile.email.trim()) {
+          if (!confirmPasswordForEmailChange) {
+            throw new Error('Inserisci la tua password attuale per cambiare l’email di recupero.');
+          }
+          await verifyCurrentPasswordForSensitiveAction(confirmPasswordForEmailChange);
+          updatedVaultEmail = nextEmail;
+        }
+      } else if (nextEmail && nextEmail !== activeUser.email) {
         if (!confirmPasswordForEmailChange) {
           throw new Error('Inserisci la tua password attuale per cambiare l’email di recupero.');
         }
@@ -1305,7 +1400,7 @@ export async function saveCloudProfile(
     let currentPii: EncryptedPiiPayload = {
       firstName: currentProfile.firstName,
       lastName: currentProfile.lastName,
-      email: currentProfile.email || activeUser.email || '',
+      email: currentProfile.email || (blinded ? '' : activeUser.email || ''),
       birthDate: currentProfile.birthDate,
       gender: currentProfile.gender,
       ...(currentProfile.avatarUrl ? { avatarUrl: currentProfile.avatarUrl } : {}),
@@ -1326,7 +1421,7 @@ export async function saveCloudProfile(
         updates.lastName !== undefined
           ? updates.lastName.trim().slice(0, 60) || 'Big'
           : currentPii.lastName,
-      email: currentPii.email || activeUser.email || '',
+      email: updatedVaultEmail || currentPii.email || (blinded ? '' : activeUser.email || ''),
       birthDate:
         updates.birthDate !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(updates.birthDate)
           ? updates.birthDate
@@ -1379,7 +1474,7 @@ export async function saveCloudProfile(
 
     rememberAccountOnThisDevice({
       id: uid,
-      email: nextPii.email,
+      email: maskEmail(nextPii.email),
       displayName: `${nextPii.firstName} ${nextPii.lastName}`.trim(),
       ...(nextPii.avatarUrl ? { avatarUrl: nextPii.avatarUrl } : {}),
       lastActiveAt: new Date().toISOString(),
@@ -1449,6 +1544,12 @@ export async function toggleCloudProductDeviceSession(
     if (disabled) {
       const withoutTarget = existingRevoked.filter((id: string) => id !== cleanDeviceId);
       nextRevoked = [...withoutTarget.slice(-49), cleanDeviceId];
+      if (
+        allKnownDeviceIds.length > 0 &&
+        allKnownDeviceIds.every(id => nextRevoked.includes(id))
+      ) {
+        nextStatus = 'revoked';
+      }
     } else if (existingStatus === 'revoked') {
       nextStatus = 'authorized';
       const others = Array.from(new Set([...existingRevoked, ...allKnownDeviceIds])).filter(
@@ -1607,6 +1708,16 @@ export async function deleteCloudPasskey(
 ): Promise<void> {
   const path = `users/${uid}/passkeys/${passkeyId}`;
   try {
+    const [pkSnapBefore, qSnapBefore] = await Promise.all([
+      getDocs(query(collection(db, 'users', uid, 'passkeys'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'recovery_questions'), where('ownerId', '==', uid))),
+    ]);
+    if (pkSnapBefore.size <= 1 && qSnapBefore.size === 0) {
+      throw new Error(
+        'Devi mantenere attiva almeno una Passkey o una Domanda di recupero. Configura prima una domanda di recupero per poter rimuovere questa passkey.'
+      );
+    }
+
     await deleteDoc(doc(db, 'users', uid, 'passkeys', passkeyId));
     if (credentialId) {
       clearDevicePasskeyQuickLogin(uid, credentialId);
@@ -1619,6 +1730,9 @@ export async function deleteCloudPasskey(
     );
     await updateCloudSecurityCounts(uid, snap.size, qSnap.size);
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Devi mantenere attiva almeno')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
@@ -1712,6 +1826,16 @@ export async function saveCloudRecoveryQuestion(
 export async function deleteCloudRecoveryQuestion(uid: string, questionId = 'q-1'): Promise<void> {
   const path = `users/${uid}/recovery_questions/${questionId}`;
   try {
+    const [pkSnapBefore, qSnapBefore] = await Promise.all([
+      getDocs(query(collection(db, 'users', uid, 'passkeys'), where('ownerId', '==', uid))),
+      getDocs(query(collection(db, 'users', uid, 'recovery_questions'), where('ownerId', '==', uid))),
+    ]);
+    if (qSnapBefore.size <= 1 && pkSnapBefore.size === 0) {
+      throw new Error(
+        'Devi mantenere attiva almeno una Passkey o una Domanda di recupero. Aggiungi prima una Passkey per poter rimuovere questa domanda di recupero.'
+      );
+    }
+
     await deleteDoc(doc(db, 'users', uid, 'recovery_questions', questionId));
 
     const profileRef = doc(db, 'users', uid, 'private', 'profile');
@@ -1739,6 +1863,9 @@ export async function deleteCloudRecoveryQuestion(uid: string, questionId = 'q-1
     );
     await updateCloudSecurityCounts(uid, pkSnap.size, qSnap.size);
   } catch (error) {
+    if (error instanceof Error && error.message.includes('Devi mantenere attiva almeno')) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

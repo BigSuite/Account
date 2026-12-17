@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Lock, UserPlus, Sun, Moon, Monitor, LogOut, LogIn, ChevronUp } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { UserProfile } from '../types/account';
+import { maskEmail } from '../services/cryptoVault';
 import { BigHorizontalWordmark, FourDotsIcon } from './BigIllustrations';
 
 export type ThemePreference = 'light' | 'system' | 'dark';
@@ -137,7 +138,9 @@ export const Header: React.FC<HeaderProps> = ({
                         ? 'Profilo protetto'
                         : `${user.firstName} ${user.lastName}`}
                     </p>
-                    <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">{user.email}</p>
+                    <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">
+                      {maskEmail(user.email)}
+                    </p>
                   </div>
 
                   {/* Piccolo slider per Aspetto: Chiara · Dispositivo · Scura */}

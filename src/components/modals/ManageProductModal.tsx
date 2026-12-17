@@ -153,7 +153,7 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
                 </p>
                 <p className="text-xs text-slate-600 dark:text-[#B8C2D1] mt-0.5 leading-relaxed">
                   {isDisabledEverywhere
-                    ? `${product.name} è disabilitato su tutti i dispositivi, ma resta visibile sulla dashboard per permetterti di riattivarlo quando vuoi.`
+                    ? `${product.name} è disabilitato su tutti i dispositivi e non apparirà sulla dashboard finché non accedi di nuovo da ${product.name}.`
                     : isDisabledOnCurrent
                     ? `La sessione di ${product.name} è disabilitata su questo dispositivo, ma rimane attiva sugli altri abilitati.`
                     : `Puoi usare ${product.name} con un clic o gestire sotto la sessione dei singoli dispositivi.`}

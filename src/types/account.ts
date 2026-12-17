@@ -9,6 +9,7 @@ export interface UserProfile {
   lastName: string;
   email: string;
   isEmailVerified: boolean;
+  isEmailPrivate?: boolean;
   birthDate: string; // ISO date YYYY-MM-DD
   gender: string;
   avatarUrl?: string;

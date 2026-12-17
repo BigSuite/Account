@@ -8,6 +8,7 @@ import {
   PasskeyCredential,
   SecurityQuestion,
 } from '../types/account';
+import { isProductConnectedOnAnyDevice } from '../services/bigEcosystemService';
 import {
   SecurityShieldIllust,
   PasswordPencilIllust,
@@ -77,7 +78,7 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
   onOpenProductData,
   onOpenDelete,
 }) => {
-  const connectedProducts = products.filter(p => !p.isPlannedOnly);
+  const connectedProducts = products.filter(p => isProductConnectedOnAnyDevice(p, sessions));
 
   const currentSession = sessions.find(s => s.isCurrentDevice) || sessions[0];
 
@@ -227,7 +228,7 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                   <span className="font-medium text-[#141923] dark:text-white">Passkey</span>{' '}
                   <span aria-hidden="true">·</span>{' '}
                   <span className="text-slate-600 dark:text-[#B8C2D1]">
-                    {passkeys.length > 0 ? 'Attiva' : 'Facoltativa'}
+                    {passkeys.length > 0 ? 'Attiva' : 'Non attiva'}
                   </span>
                 </p>
               </div>
@@ -264,11 +265,6 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
               <div className="mt-2 grid grid-cols-1 lg:grid-cols-3 gap-2 lg:gap-3">
                 {connectedProducts.map(product => {
                   const isAuthorized = product.status === 'authorized';
-                  const allDevicesDisabled =
-                    sessions.length > 0 &&
-                    sessions.every(s => product.revokedDeviceIds?.includes(s.id));
-                  const isDisabledEverywhere =
-                    product.globalStatus === 'revoked' || allDevicesDisabled;
                   const morphId = `morph-product-${product.id}` as const;
                   return (
                     <motion.div
@@ -298,9 +294,7 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                             {product.name}
                           </p>
                           <p className="text-[12.5px] text-slate-600 dark:text-[#A8B3C5] leading-snug mt-0.5">
-                            {isDisabledEverywhere
-                              ? 'Disabilitato ovunque'
-                              : !isAuthorized
+                            {!isAuthorized
                               ? 'Disabilitato su questo dispositivo'
                               : (product.revokedDeviceIds?.length ?? 0) > 0
                               ? `Attivo · ${product.revokedDeviceIds!.length} dis. disab.`
@@ -354,7 +348,11 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
 
           <div className="mt-4 flex items-center justify-between gap-2">
             <span className="text-[14px] font-normal text-slate-700 dark:text-[#DCE4F2]">
-              {user.isEmailVerified ? 'Confermata' : 'Da confermare'}
+              {user.isEmailPrivate
+                ? 'Protetta e cifrata'
+                : user.isEmailVerified
+                ? 'Confermata'
+                : 'Da confermare'}
             </span>
             <ChevronRight className="w-4 h-4 text-slate-500 dark:text-[#A8B3C5] shrink-0" />
           </div>
@@ -423,7 +421,11 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                 Email verificata
               </p>
               <p className="text-[12px] text-slate-600 dark:text-[#A8B3C5] mt-0.5 leading-snug">
-                {questions.length > 0 ? `${questions.length} domande attive` : 'Domande facoltative'}
+                {questions.length > 0
+                  ? `${questions.length} ${questions.length === 1 ? 'domanda attiva' : 'domande attive'}`
+                  : passkeys.length > 0
+                  ? 'Passkey attiva (domanda opzionale)'
+                  : 'Configura almeno 1 metodo'}
               </p>
             </div>
             <ChevronRight className="w-4 h-4 text-slate-500 dark:text-[#A8B3C5] shrink-0 mb-1" />

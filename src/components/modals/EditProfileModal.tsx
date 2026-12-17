@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { X, Check, AlertCircle, Camera, Trash2, Lock } from 'lucide-react';
 import { UserProfile } from '../../types/account';
 import { resizeImageFileToDataUrl } from '../../services/bigEcosystemService';
+import { maskEmail } from '../../services/cryptoVault';
 import { validateMinimumAge } from '../../services/firebaseAccountSync';
 import { DateInput } from '../DateInput';
 import { MorphingDialog } from './MorphingDialog';
@@ -193,15 +194,18 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
           {!isChangingEmail ? (
             <div className="flex items-center justify-between px-3 py-2 bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/10 dark:border-white/10 rounded-xl text-sm font-mono text-slate-900 dark:text-white">
-              <span className="truncate">{email}</span>
+              <span className="truncate">{maskEmail(email)}</span>
               <span className="text-xs font-sans text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1 shrink-0">
-                <Check className="w-3.5 h-3.5" /> {user.isEmailVerified ? 'Verificata' : 'In attesa'}
+                <Check className="w-3.5 h-3.5" />{' '}
+                {user.isEmailPrivate ? 'Cifrata e privata' : user.isEmailVerified ? 'Verificata' : 'In attesa'}
               </span>
             </div>
           ) : (
             <div className="space-y-2.5 p-3 bg-[#0066FF]/[0.07] border border-[#0066FF]/25 rounded-xl">
               <p className="text-xs text-slate-600 dark:text-[#B8C2D1]">
-                {isCloudAuthenticated
+                {user.isEmailPrivate
+                  ? 'Conferma con la password attuale per aggiornare l’email di recupero nel tuo vault cifrato (resterà invisibile su Firebase).'
+                  : isCloudAuthenticated
                   ? 'Per sicurezza, conferma con la tua password attuale: invieremo un link di verifica al nuovo indirizzo email.'
                   : 'Inserisci il nuovo indirizzo email di recupero.'}
               </p>

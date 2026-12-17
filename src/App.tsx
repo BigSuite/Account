@@ -26,7 +26,11 @@ import {
   updateCloudProductStatus,
   verifyCloudAuthUserExists,
 } from './services/firebaseAccountSync';
-import { parseBigAuthUrlParams } from './services/bigEcosystemService';
+import {
+  isProductConnectedOnAnyDevice,
+  parseBigAuthUrlParams,
+} from './services/bigEcosystemService';
+import { isBlindedAuthEmail, maskEmail } from './services/cryptoVault';
 
 import { Header, ThemePreference } from './components/Header';
 import { BigHorizontalWordmark } from './components/BigIllustrations';
@@ -46,6 +50,7 @@ import { RecoveryQuestionsModal } from './components/modals/RecoveryQuestionsMod
 import { RevokeSessionModal } from './components/modals/RevokeSessionModal';
 import { DeleteAccountModal } from './components/modals/DeleteAccountModal';
 import { ReauthModal } from './components/modals/ReauthModal';
+import { MandatorySecurityModal } from './components/modals/MandatorySecurityModal';
 import {
   SecurityOverviewModal,
   DevicesModal,
@@ -128,6 +133,8 @@ export default function App() {
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
   const [passkeys, setPasskeys] = useState<PasskeyCredential[]>([]);
   const [questions, setQuestions] = useState<SecurityQuestion[]>([]);
+  const [passkeysLoaded, setPasskeysLoaded] = useState(false);
+  const [questionsLoaded, setQuestionsLoaded] = useState(false);
   const [deletionSchedule, setDeletionSchedule] = useState<DeletionSchedule | null>(null);
   const [isLocked, setIsLocked] = useState<boolean>(false);
 
@@ -177,6 +184,8 @@ export default function App() {
       setSessions([]);
       setPasskeys([]);
       setQuestions([]);
+      setPasskeysLoaded(false);
+      setQuestionsLoaded(false);
       setDeletionSchedule(null);
       setIsLocked(false);
       setIsEditProfileOpen(false);
@@ -223,11 +232,13 @@ export default function App() {
         }
       }
 
+      const blinded = isBlindedAuthEmail(fbUser.email);
       setUser(prev => ({
         ...prev,
         id: fbUser.uid,
-        email: fbUser.email || prev.email,
-        isEmailVerified: Boolean(fbUser.emailVerified),
+        email: blinded ? prev.email : fbUser.email || prev.email,
+        isEmailVerified: blinded ? true : Boolean(fbUser.emailVerified),
+        isEmailPrivate: blinded,
       }));
 
       try {
@@ -264,8 +275,14 @@ export default function App() {
             signOut(auth).catch(() => undefined);
             showToast('Big Account eliminato da Firebase: sessione chiusa.');
           },
-          onPasskeys: cloudPasskeys => setPasskeys(cloudPasskeys),
-          onRecoveryQuestions: cloudQuestions => setQuestions(cloudQuestions),
+          onPasskeys: cloudPasskeys => {
+            setPasskeys(cloudPasskeys);
+            setPasskeysLoaded(true);
+          },
+          onRecoveryQuestions: cloudQuestions => {
+            setQuestions(cloudQuestions);
+            setQuestionsLoaded(true);
+          },
           onSecurityMeta: () => {
             // Contatori sincronizzati
           },
@@ -394,17 +411,21 @@ export default function App() {
     if (!cloudUser) {
       throw new Error('Devi accedere al tuo Big Account.');
     }
-    await saveCloudProfile(cloudUser.uid, { email: newEmail }, user, password);
-    showToast(`Link di verifica inviato al nuovo indirizzo ${newEmail}.`);
+    const res = await saveCloudProfile(cloudUser.uid, { email: newEmail }, user, password);
+    showToast(
+      res.emailChangeRequested
+        ? `Link di verifica inviato a ${maskEmail(res.emailChangeRequested)}.`
+        : 'Email di recupero cifrata aggiornata nel tuo vault.'
+    );
   };
 
   const handleRevokeProduct = async (productId: string) => {
     if (!cloudUser) return;
     await updateCloudProductStatus(cloudUser.uid, productId, 'revoked');
     if (managedProduct && managedProduct.id === productId) {
-      setManagedProduct({ ...managedProduct, status: 'revoked' });
+      setManagedProduct(null);
     }
-    showToast('Accesso alla piattaforma sospeso');
+    showToast('Piattaforma disconnessa da tutti i dispositivi e rimossa dalla dashboard');
   };
 
   const handleRestoreProduct = async (productId: string) => {
@@ -437,6 +458,21 @@ export default function App() {
       disabled,
       sessions.map(s => s.id)
     );
+    const nextRevoked = disabled
+      ? Array.from(new Set([...(targetProduct?.revokedDeviceIds ?? []), deviceId]))
+      : (targetProduct?.revokedDeviceIds ?? []).filter(id => id !== deviceId);
+    const remainsConnected =
+      sessions.length === 0 ||
+      sessions.some(s => s.sessionStatus === 'active' && !nextRevoked.includes(s.id));
+
+    if (!remainsConnected) {
+      setManagedProduct(null);
+      showToast(
+        `${targetProduct?.name || 'La piattaforma'} disconnesso da tutti i dispositivi e rimosso dalla dashboard`
+      );
+      return;
+    }
+
     showToast(
       disabled
         ? `Sessione su ${targetDevice?.deviceName || 'dispositivo'} disabilitata per ${targetProduct?.name || 'la piattaforma'}`
@@ -481,7 +517,9 @@ export default function App() {
   };
 
   const activeManagedProduct = managedProduct
-    ? products.find(p => p.id === managedProduct.id) ?? managedProduct
+    ? products.find(
+        p => p.id === managedProduct.id && isProductConnectedOnAnyDevice(p, sessions)
+      ) ?? null
     : null;
 
   const activeMorph: ActiveTileMorph = isEditProfileOpen
@@ -546,6 +584,18 @@ export default function App() {
         new Date(deletionSchedule.effectiveAt).getTime() <= Date.now())
   );
 
+  const needsMandatorySecuritySetup = Boolean(
+    cloudUser &&
+      authReady &&
+      passkeysLoaded &&
+      questionsLoaded &&
+      !isLocked &&
+      !vaultNeedsUnlock &&
+      !deletionExpiredPendingReauth &&
+      passkeys.length === 0 &&
+      questions.length === 0
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       {authorizeRequest ? (
@@ -565,6 +615,15 @@ export default function App() {
             initialMode={authModalMode}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
+          />
+
+          <MandatorySecurityModal
+            isOpen={needsMandatorySecuritySetup}
+            uid={cloudUser?.uid}
+            userEmail={user.email}
+            userDisplayName={`${user.firstName} ${user.lastName}`}
+            onSuccess={msg => showToast(msg)}
+            onSignOut={handleSignOutDevice}
           />
         </>
       ) : isAdminRoute ? (
@@ -687,9 +746,11 @@ export default function App() {
           <SecurityOverviewModal
             isOpen={isSecuritySheetOpen}
             passkeys={passkeys}
+            questionsCount={questions.length}
             onClose={() => setIsSecuritySheetOpen(false)}
             onOpenPassword={() => setIsChangePasswordOpen(true)}
             onOpenPasskeys={() => setIsManagePasskeysOpen(true)}
+            onOpenRecovery={() => setIsRecoveryQuestionsOpen(true)}
           />
 
           <DevicesModal
@@ -714,6 +775,7 @@ export default function App() {
           <ProductDataModal
             isOpen={isProductDataSheetOpen}
             products={products}
+            sessions={sessions}
             onClose={() => setIsProductDataSheetOpen(false)}
             onSelectProduct={prod => setManagedProduct(prod)}
           />
@@ -746,6 +808,7 @@ export default function App() {
 
           <ManagePasskeysModal
             passkeys={passkeys}
+            recoveryQuestionsCount={questions.length}
             isOpen={isManagePasskeysOpen}
             isCloudAuthenticated={Boolean(cloudUser)}
             uid={cloudUser?.uid}
@@ -753,15 +816,27 @@ export default function App() {
             userDisplayName={`${user.firstName} ${user.lastName}`}
             onClose={() => setIsManagePasskeysOpen(false)}
             onRefresh={handleRefreshSecurity}
+            onOpenRecovery={() => setIsRecoveryQuestionsOpen(true)}
           />
 
           <RecoveryQuestionsModal
             questions={questions}
+            passkeysCount={passkeys.length}
             isOpen={isRecoveryQuestionsOpen}
             isCloudAuthenticated={Boolean(cloudUser)}
             uid={cloudUser?.uid}
             onClose={() => setIsRecoveryQuestionsOpen(false)}
             onRefresh={handleRefreshSecurity}
+            onOpenPasskeys={() => setIsManagePasskeysOpen(true)}
+          />
+
+          <MandatorySecurityModal
+            isOpen={needsMandatorySecuritySetup}
+            uid={cloudUser?.uid}
+            userEmail={user.email}
+            userDisplayName={`${user.firstName} ${user.lastName}`}
+            onSuccess={msg => showToast(msg)}
+            onSignOut={handleSignOutDevice}
           />
 
           <RevokeSessionModal

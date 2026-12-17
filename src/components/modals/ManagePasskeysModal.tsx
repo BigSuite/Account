@@ -14,6 +14,8 @@ import {
   Lock,
 } from 'lucide-react';
 import { detectDeviceMetadata } from '../../firebase';
+import { auth } from '../../firebase';
+import { isBlindedAuthEmail } from '../../services/cryptoVault';
 import { PasskeyCredential } from '../../types/account';
 import {
   createCloudPasskey,
@@ -36,6 +38,7 @@ import { MorphingDialog } from './MorphingDialog';
 
 interface ManagePasskeysModalProps {
   passkeys: PasskeyCredential[];
+  recoveryQuestionsCount?: number;
   isOpen: boolean;
   isCloudAuthenticated: boolean;
   uid?: string;
@@ -43,10 +46,12 @@ interface ManagePasskeysModalProps {
   userDisplayName?: string;
   onClose: () => void;
   onRefresh: () => void;
+  onOpenRecovery?: () => void;
 }
 
 export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
   passkeys,
+  recoveryQuestionsCount = 0,
   isOpen,
   isCloudAuthenticated,
   uid,
@@ -54,6 +59,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
   userDisplayName,
   onClose,
   onRefresh,
+  onOpenRecovery,
 }) => {
   const [envStatus, setEnvStatus] = useState<PasskeyEnvironmentStatus | null>(null);
   const [newPasskeyName, setNewPasskeyName] = useState('');
@@ -108,10 +114,13 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       // 1. Verifica della password attuale prima di invocare il sensore biometrico WebAuthn
       await verifyCurrentPasswordForSensitiveAction(createPassword);
 
+      const safeLabelEmail =
+        userEmail || (auth.currentUser?.email && !isBlindedAuthEmail(auth.currentUser.email) ? auth.currentUser.email : '') || `big-${uid.slice(0, 8)}@big-account.it`;
+
       // 2. Creazione passkey WebAuthn (con richiesta estensione PRF immediata per 1-Tap)
       const registered = await createWebAuthnPasskey({
         uid,
-        email: userEmail || 'utente@big-account.it',
+        email: safeLabelEmail,
         displayName: userDisplayName || 'Utente Big',
         existingPasskeys: passkeys,
       });
@@ -128,12 +137,13 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       // 3. Attivazione immediata dell'accesso rapido 1-Tap nello stesso passaggio
       let oneTapActivated = false;
       let oneTapUnsupported = false;
-      if (userEmail) {
+      const loginIdentifierForPrf = auth.currentUser?.email || userEmail;
+      if (loginIdentifierForPrf) {
         try {
           await enrollPasskeyQuickLoginWithPrf({
             uid,
-            email: userEmail,
-            displayName: userDisplayName || userEmail,
+            email: loginIdentifierForPrf,
+            displayName: userDisplayName || 'Utente Big',
             passkey: savedCred,
             password: createPassword,
             preComputedPrf:
@@ -206,7 +216,8 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
 
   const handleBindQuickLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!bindingPasskey || !uid || !userEmail || !bindPassword) return;
+    const loginIdentifierForPrf = auth.currentUser?.email || userEmail;
+    if (!bindingPasskey || !uid || !loginIdentifierForPrf || !bindPassword) return;
 
     setIsBinding(true);
     setErrorMessage('');
@@ -216,8 +227,8 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       await verifyCurrentPasswordForSensitiveAction(bindPassword);
       await enrollPasskeyQuickLoginWithPrf({
         uid,
-        email: userEmail,
-        displayName: userDisplayName || userEmail,
+        email: loginIdentifierForPrf,
+        displayName: userDisplayName || 'Utente Big',
         passkey: bindingPasskey,
         password: bindPassword,
       });
@@ -238,9 +249,17 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
     }
   };
 
+  const isLastSecurityMethod = passkeys.length <= 1 && recoveryQuestionsCount === 0;
+
   const handleRevoke = async (pk: PasskeyCredential) => {
     setErrorMessage('');
     setStatusMessage('');
+    if (isLastSecurityMethod) {
+      setErrorMessage(
+        'Devi mantenere attiva almeno una Passkey o una Domanda di recupero. Configura prima una domanda di recupero per rimuovere questa passkey.'
+      );
+      return;
+    }
     try {
       if (!isCloudAuthenticated || !uid) {
         throw new Error('Accedi prima al tuo Big Account.');
@@ -251,7 +270,7 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       }
       setVaultVersion(v => v + 1);
       onRefresh();
-      setStatusMessage('Passkey rimossa. La tua password rimane sempre attiva.');
+      setStatusMessage('Passkey rimossa correttamente.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Impossibile rimuovere la passkey.');
     }
@@ -486,12 +505,39 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
                     <button
                       type="button"
                       onClick={() => handleRevoke(pk)}
-                      className="p-2 text-[#C7353F] dark:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors shrink-0"
-                      title="Revoca passkey"
+                      disabled={isLastSecurityMethod}
+                      className={`p-2 rounded-lg transition-colors shrink-0 ${
+                        isLastSecurityMethod
+                          ? 'text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-55'
+                          : 'text-[#C7353F] dark:text-red-400 hover:bg-red-500/10'
+                      }`}
+                      title={
+                        isLastSecurityMethod
+                          ? 'Unica protezione attiva: attiva prima una domanda di recupero per rimuoverla'
+                          : 'Revoca passkey'
+                      }
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+
+                  {isLastSecurityMethod && (
+                    <div className="pt-1.5 border-t border-slate-900/[0.06] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      <span>Obbligatoria finché non configuri una domanda di recupero.</span>
+                      {onOpenRecovery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onClose();
+                            onOpenRecovery();
+                          }}
+                          className="font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
+                        >
+                          Configura domanda
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {isCloudAuthenticated && uid && !isLegacyDummy && (
                     <div className="flex items-center justify-between pt-1.5 border-t border-slate-900/[0.06] dark:border-white/[0.06]">

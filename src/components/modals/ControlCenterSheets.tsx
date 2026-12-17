@@ -15,25 +15,33 @@ import {
   MailCheck,
   RefreshCw,
   AlertCircle,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { DeviceSession, PasskeyCredential, ProductGrant, UserProfile } from '../../types/account';
+import { isProductConnectedOnAnyDevice } from '../../services/bigEcosystemService';
+import { maskEmail } from '../../services/cryptoVault';
 import { EmailEnvelopeIllust } from '../BigIllustrations';
 import { MorphingDialog } from './MorphingDialog';
 
 interface SecurityOverviewModalProps {
   isOpen: boolean;
   passkeys: PasskeyCredential[];
+  questionsCount?: number;
   onClose: () => void;
   onOpenPassword: () => void;
   onOpenPasskeys: () => void;
+  onOpenRecovery?: () => void;
 }
 
 export const SecurityOverviewModal: React.FC<SecurityOverviewModalProps> = ({
   isOpen,
   passkeys,
+  questionsCount = 0,
   onClose,
   onOpenPassword,
   onOpenPasskeys,
+  onOpenRecovery,
 }) => {
   return (
     <MorphingDialog isOpen={isOpen} layoutId="morph-security" onClose={onClose} maxWidthClass="max-w-md">
@@ -75,7 +83,7 @@ export const SecurityOverviewModal: React.FC<SecurityOverviewModalProps> = ({
         <div className="p-4 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-3">
           <div>
             <p className="text-sm font-semibold text-slate-900 dark:text-white">
-              Passkey · {passkeys.length > 0 ? `Attiva (${passkeys.length})` : 'Facoltativa'}
+              Passkey · {passkeys.length > 0 ? `Attiva (${passkeys.length})` : 'Non configurata'}
             </p>
             <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
               Accesso rapido 1-Tap con impronta o volto del dispositivo
@@ -93,6 +101,29 @@ export const SecurityOverviewModal: React.FC<SecurityOverviewModalProps> = ({
             <span>{passkeys.length > 0 ? 'Gestisci' : 'Aggiungi'}</span>
           </button>
         </div>
+
+        {onOpenRecovery && (
+          <div className="p-4 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/[0.07] dark:border-white/[0.08] flex items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                Domande di recupero · {questionsCount > 0 ? `Attive (${questionsCount})` : 'Non configurate'}
+              </p>
+              <p className="text-xs text-slate-600 dark:text-[#A8B3C5] mt-0.5">
+                Almeno una tra Passkey e Domande di recupero è obbligatoria
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenRecovery();
+              }}
+              className="min-h-[44px] px-4 py-2 rounded-xl bg-slate-900/[0.08] hover:bg-slate-900/[0.14] dark:bg-white/[0.1] dark:hover:bg-white/[0.16] text-slate-900 dark:text-white text-xs font-semibold shrink-0 transition-colors"
+            >
+              {questionsCount > 0 ? 'Gestisci' : 'Aggiungi'}
+            </button>
+          </div>
+        )}
       </div>
     </MorphingDialog>
   );
@@ -329,6 +360,7 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
 }) => {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [isEditingEmail, setIsEditingEmail] = useState(false);
+  const [revealEmail, setRevealEmail] = useState(false);
   const [nextEmail, setNextEmail] = useState(user.email);
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
@@ -338,6 +370,7 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
     if (isOpen) {
       setConfirmPassword('');
       setIsEditingEmail(false);
+      setRevealEmail(false);
       setNextEmail(user.email);
       setStatusMsg('');
       setErrorMsg('');
@@ -383,7 +416,11 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
       await onUpdateEmail(nextEmail.trim(), confirmPassword);
       setConfirmPassword('');
       setIsEditingEmail(false);
-      setStatusMsg(`Link di conferma inviato al nuovo indirizzo ${nextEmail.trim()}.`);
+      setStatusMsg(
+        user.isEmailPrivate
+          ? 'Email di recupero aggiornata e cifrata nel tuo vault privato.'
+          : `Link di conferma inviato al nuovo indirizzo ${maskEmail(nextEmail.trim())}.`
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Errore durante l’aggiornamento email.');
     } finally {
@@ -419,33 +456,59 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
 
       <div className="mt-5 space-y-4">
         <div
-          className={`p-4 rounded-2xl border flex items-center gap-3.5 ${
-            user.isEmailVerified
+          className={`p-4 rounded-2xl border flex items-center justify-between gap-3 ${
+            user.isEmailVerified || user.isEmailPrivate
               ? 'bg-emerald-500/12 border-emerald-500/25'
               : 'bg-amber-500/12 border-amber-500/25'
           }`}
         >
-          <div
-            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-              user.isEmailVerified
-                ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
-                : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
-            }`}
-          >
-            {user.isEmailVerified ? <MailCheck className="w-5 h-5" /> : <CheckCircle2 className="w-5 h-5" />}
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                user.isEmailVerified || user.isEmailPrivate
+                  ? 'bg-emerald-500/20 text-emerald-600 dark:text-emerald-300'
+                  : 'bg-amber-500/20 text-amber-600 dark:text-amber-300'
+              }`}
+            >
+              {user.isEmailVerified || user.isEmailPrivate ? (
+                <MailCheck className="w-5 h-5" />
+              ) : (
+                <CheckCircle2 className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                {user.isEmailPrivate
+                  ? 'Email privata e cifrata'
+                  : user.isEmailVerified
+                  ? 'Email verificata e protetta'
+                  : 'In attesa di conferma'}
+              </p>
+              <p className="text-xs font-mono text-slate-700 dark:text-[#C4D0E2] mt-0.5 break-all">
+                {revealEmail && user.email && user.vaultState !== 'needs_password_or_recovery'
+                  ? user.email
+                  : maskEmail(user.email)}
+              </p>
+            </div>
           </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900 dark:text-white">
-              {user.isEmailVerified ? 'Email verificata e protetta' : 'In attesa di conferma'}
-            </p>
-            <p className="text-xs font-mono text-slate-700 dark:text-[#C4D0E2] mt-0.5 break-all">
-              {user.email}
-            </p>
-          </div>
+
+          {user.email && user.vaultState !== 'needs_password_or_recovery' && (
+            <button
+              type="button"
+              onClick={() => setRevealEmail(prev => !prev)}
+              className="px-2.5 py-1.5 rounded-xl bg-white/75 dark:bg-white/[0.08] text-slate-700 dark:text-[#DCE4F2] text-xs font-medium inline-flex items-center gap-1 shrink-0 hover:bg-white dark:hover:bg-white/[0.14] transition-colors"
+              aria-label={revealEmail ? 'Nascondi email' : 'Mostra email'}
+            >
+              {revealEmail ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>{revealEmail ? 'Nascondi' : 'Mostra'}</span>
+            </button>
+          )}
         </div>
 
         <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-          Questa email serve solo per proteggere e recuperare il tuo Big Account. Ogni invio di conferma o cambio email richiede nuovamente la tua password.
+          {user.isEmailPrivate
+            ? 'La tua email è cifrata sul dispositivo e nascosta persino su Firebase Authentication: nessuno dalla Console o dalla dashboard può leggerla.'
+            : 'Questa email serve solo per proteggere e recuperare il tuo Big Account. Ogni invio di conferma o cambio email richiede nuovamente la tua password.'}
         </p>
 
         {statusMsg && (
@@ -462,7 +525,7 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
           </div>
         )}
 
-        {isCloudAuthenticated && !isEditingEmail && !user.isEmailVerified && (
+        {isCloudAuthenticated && !isEditingEmail && !user.isEmailVerified && !user.isEmailPrivate && (
           <form
             onSubmit={handleSendVerification}
             className="p-4 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/[0.08] dark:border-white/[0.1] space-y-3"
@@ -590,6 +653,7 @@ export const EmailVerifiedModal: React.FC<EmailVerifiedModalProps> = ({
 interface ProductDataModalProps {
   isOpen: boolean;
   products: ProductGrant[];
+  sessions: DeviceSession[];
   onClose: () => void;
   onSelectProduct: (product: ProductGrant) => void;
 }
@@ -597,10 +661,11 @@ interface ProductDataModalProps {
 export const ProductDataModal: React.FC<ProductDataModalProps> = ({
   isOpen,
   products,
+  sessions,
   onClose,
   onSelectProduct,
 }) => {
-  const activeProducts = products.filter(p => !p.isPlannedOnly);
+  const activeProducts = products.filter(p => isProductConnectedOnAnyDevice(p, sessions));
 
   return (
     <MorphingDialog isOpen={isOpen} layoutId="morph-data" onClose={onClose} maxWidthClass="max-w-md">

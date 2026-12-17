@@ -25,6 +25,7 @@ import {
   resolveAppForAuthorization,
 } from '../services/bigEcosystemService';
 import { BigHorizontalWordmark, GenericProductIllust } from './BigIllustrations';
+import { maskEmail } from '../services/cryptoVault';
 import { auth } from '../firebase';
 
 interface BigAuthorizeScreenProps {
@@ -387,7 +388,7 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
                   {approvedScopes.includes('email') ? (
                     <li className="flex items-center gap-2">
                       <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                      <span>Email di recupero: {user.email}</span>
+                      <span>Email di recupero: {maskEmail(user.email)}</span>
                     </li>
                   ) : (
                     <li className="flex items-center gap-2 text-slate-500 dark:text-[#9AA5B7]">

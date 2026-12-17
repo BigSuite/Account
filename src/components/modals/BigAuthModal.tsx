@@ -18,20 +18,27 @@ import {
 import { DateInput } from '../DateInput';
 import { BigHorizontalWordmark } from '../BigIllustrations';
 import { MorphingDialog } from './MorphingDialog';
+import { detectDeviceMetadata } from '../../firebase';
 import {
+  createCloudPasskey,
   mapFirebaseAuthError,
+  RECOVERY_QUESTIONS_OPTIONS,
   registerBigAccountWithFirebase,
   sendBigAccountRecoveryEmail,
   signInBigAccountWithFirebase,
   signInWithPasskeyToFirebase,
 } from '../../services/firebaseAccountSync';
 import {
+  createWebAuthnPasskey,
+  enrollPasskeyQuickLoginWithPrf,
   getQuickLoginVaultEntries,
   PasskeyError,
   QuickLoginVaultEntry,
 } from '../../services/passkeyService';
+import { maskEmail } from '../../services/cryptoVault';
 
 export type BigAuthModalMode = 'login' | 'passkeys' | 'register' | 'recovery';
+type RegisterSecurityChoice = 'recovery' | 'passkey' | 'both';
 
 interface BigAuthModalProps {
   isOpen: boolean;
@@ -57,6 +64,10 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
   const [birthDate, setBirthDate] = useState('2002-05-15');
   const [isBirthDateValid, setIsBirthDateValid] = useState(true);
   const [gender, setGender] = useState('Preferisco non specificare');
+  const [securityChoice, setSecurityChoice] = useState<RegisterSecurityChoice>('recovery');
+  const [recoveryQuestionText, setRecoveryQuestionText] = useState(RECOVERY_QUESTIONS_OPTIONS[0]);
+  const [recoveryAnswer, setRecoveryAnswer] = useState('');
+  const [passkeyDeviceName, setPasskeyDeviceName] = useState(() => detectDeviceMetadata().deviceName);
 
   const [error, setError] = useState('');
   const [isProviderDisabled, setIsProviderDisabled] = useState(false);
@@ -77,6 +88,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       setRecoverySent(false);
       setActivePasskeyCredId(null);
       setSavedPasskeys(getQuickLoginVaultEntries());
+      setPasskeyDeviceName(detectDeviceMetadata().deviceName);
     }
   }, [isOpen, initialMode]);
 
@@ -90,6 +102,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
     setRecoverySent(false);
     setActivePasskeyCredId(null);
     setSavedPasskeys(getQuickLoginVaultEntries());
+    setPasskeyDeviceName(detectDeviceMetadata().deviceName);
   };
 
   const getPasswordStrength = (pass: string) => {
@@ -186,22 +199,76 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
       return;
     }
 
+    const needsRecovery = securityChoice === 'recovery' || securityChoice === 'both';
+    const needsPasskey = securityChoice === 'passkey' || securityChoice === 'both';
+    const submittedAnswer = String(fd.get('recoveryAnswer') ?? recoveryAnswer).trim();
+
     if (submittedPassword.length < 8) {
       setError('La password deve contenere almeno 8 caratteri.');
       return;
     }
 
+    if (needsRecovery && submittedAnswer.length < 2) {
+      setError('Inserisci una risposta di recupero valida (almeno 2 caratteri).');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      await registerBigAccountWithFirebase({
+      const credUser = await registerBigAccountWithFirebase({
         firstName: submittedFirstName,
         lastName: submittedLastName,
         email: submittedEmail,
         password: submittedPassword,
         birthDate,
         gender,
+        recoveryQuestion: needsRecovery
+          ? { questionText: recoveryQuestionText, answer: submittedAnswer }
+          : undefined,
       });
-      onSuccess('Big Account creato! Abbiamo inviato una verifica alla tua email di recupero.');
+
+      let passkeyCreated = false;
+      if (needsPasskey) {
+        try {
+          const registered = await createWebAuthnPasskey({
+            uid: credUser.uid,
+            email: submittedEmail,
+            displayName: `${submittedFirstName} ${submittedLastName}`.trim(),
+            existingPasskeys: [],
+          });
+          const savedCred = await createCloudPasskey(credUser.uid, {
+            name: passkeyDeviceName.trim() || detectDeviceMetadata().deviceName || 'Questo dispositivo',
+            credentialId: registered.credentialId,
+            publicKeyAlgorithm: registered.publicKeyAlgorithm,
+            publicKeySpki: registered.publicKeySpki,
+            transports: registered.transports,
+          });
+          await enrollPasskeyQuickLoginWithPrf({
+            uid: credUser.uid,
+            email: credUser.email || submittedEmail,
+            displayName: `${submittedFirstName} ${submittedLastName}`.trim(),
+            passkey: savedCred,
+            password: submittedPassword,
+            preComputedPrf:
+              registered.prfFirstResult && registered.prfSalt
+                ? { first: registered.prfFirstResult, salt: registered.prfSalt }
+                : undefined,
+          }).catch(() => undefined);
+          passkeyCreated = true;
+        } catch {
+          passkeyCreated = false;
+        }
+      }
+
+      if (needsPasskey && !passkeyCreated) {
+        onSuccess(
+          needsRecovery
+            ? 'Big Account creato con domanda di recupero! Potrai aggiungere la Passkey in seguito.'
+            : 'Big Account creato! Completa ora l’attivazione della Passkey o di una domanda di recupero.'
+        );
+      } else {
+        onSuccess('Big Account creato e protetto con successo!');
+      }
       onClose();
     } catch (err) {
       const mapped = mapFirebaseAuthError(err);
@@ -476,7 +543,7 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
                         {entry.displayName || 'Big Account'}
                       </p>
                       <p className="text-xs text-slate-600 dark:text-[#A8B3C5] truncate">
-                        {entry.email}
+                        {maskEmail(entry.email)}
                       </p>
                     </div>
 
@@ -669,6 +736,86 @@ export const BigAuthModal: React.FC<BigAuthModalProps> = ({
               <option value="Maschile">Maschile</option>
               <option value="Non binario">Non binario</option>
             </select>
+          </div>
+
+          <div className="p-3.5 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/10 dark:border-white/10 space-y-3">
+            <div>
+              <p className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-[#0066FF] dark:text-[#7EB2FF]" />
+                <span>
+                  Protezione obbligatoria <span className="text-[#C7353F]">*</span>
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-[#A8B3C5] mt-0.5">
+                Scegli almeno un metodo tra Passkey e Domanda di recupero (o entrambi).
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900/[0.06] dark:bg-white/[0.07]">
+              {(
+                [
+                  { id: 'recovery', label: 'Domanda' },
+                  { id: 'passkey', label: 'Passkey' },
+                  { id: 'both', label: 'Entrambe' },
+                ] as const
+              ).map(opt => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setSecurityChoice(opt.id)}
+                  className={`min-h-[34px] rounded-lg text-[11px] font-semibold transition-all ${
+                    securityChoice === opt.id
+                      ? 'bg-white dark:bg-[#0066FF] text-[#062B63] dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-[#B8C2D1]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {(securityChoice === 'recovery' || securityChoice === 'both') && (
+              <div className="space-y-2">
+                <select
+                  value={recoveryQuestionText}
+                  onChange={e => setRecoveryQuestionText(e.target.value)}
+                  aria-label="Domanda di sicurezza"
+                  className="w-full px-3 py-2 text-xs border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF] bg-white/85 dark:bg-[#192338] text-slate-900 dark:text-white"
+                >
+                  {RECOVERY_QUESTIONS_OPTIONS.map((q, idx) => (
+                    <option key={idx} value={q}>
+                      {q}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  name="recoveryAnswer"
+                  type="password"
+                  required
+                  minLength={2}
+                  value={recoveryAnswer}
+                  onChange={e => setRecoveryAnswer(e.target.value)}
+                  placeholder="Risposta segreta di recupero"
+                  className="w-full px-3 py-2 text-xs bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+                />
+              </div>
+            )}
+
+            {(securityChoice === 'passkey' || securityChoice === 'both') && (
+              <div className="space-y-1.5">
+                <input
+                  type="text"
+                  value={passkeyDeviceName}
+                  onChange={e => setPasskeyDeviceName(e.target.value)}
+                  placeholder="Nome dispositivo passkey"
+                  className="w-full px-3 py-2 text-xs bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+                />
+                <p className="text-[11px] text-slate-600 dark:text-[#A8B3C5] flex items-center gap-1">
+                  <Fingerprint className="w-3 h-3 text-[#0066FF] dark:text-[#7EB2FF] shrink-0" />
+                  <span>Ti chiederemo impronta, volto o PIN subito dopo la creazione.</span>
+                </p>
+              </div>
+            )}
           </div>
 
           {error && (

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Mail, Smartphone, LayoutGrid, KeyRound, Check } from 'lucide-react';
 import { UserProfile, DeviceSession, ProductGrant, PasskeyCredential } from '../types/account';
+import { isProductConnectedOnAnyDevice } from '../services/bigEcosystemService';
 
 interface SummaryWidgetsProps {
   user: UserProfile;
@@ -16,7 +17,7 @@ export const SummaryWidgets: React.FC<SummaryWidgetsProps> = ({
   passkeys,
 }) => {
   const activeSessionsCount = sessions.filter(s => s.sessionStatus === 'active').length;
-  const authorizedProductsCount = products.filter(p => p.status === 'authorized' && !p.isPlannedOnly).length;
+  const authorizedProductsCount = products.filter(p => isProductConnectedOnAnyDevice(p, sessions)).length;
   const hasPasskey = passkeys.length > 0;
 
   return (

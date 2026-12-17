@@ -15,8 +15,24 @@ import {
   BigConnectAuthRequest,
   BigConnectScope,
   BigEcosystemApp,
+  DeviceSession,
+  ProductGrant,
   UserProfile,
 } from '../types/account';
+
+export function isProductConnectedOnAnyDevice(
+  product: ProductGrant,
+  sessions: DeviceSession[]
+): boolean {
+  if (product.isPlannedOnly) return false;
+  const globalStatus = product.globalStatus ?? product.status;
+  if (globalStatus === 'revoked') return false;
+  if (sessions.length === 0) {
+    return product.status === 'authorized';
+  }
+  const revoked = product.revokedDeviceIds ?? [];
+  return sessions.some(s => s.sessionStatus === 'active' && !revoked.includes(s.id));
+}
 
 export function sanitizeClientId(input: string): string {
   return input
@@ -118,7 +134,27 @@ export function parseBigAuthUrlParams(): BigConnectAuthRequest | null {
       ? new URLSearchParams(window.location.hash.slice(hashQueryIndex + 1))
       : new URLSearchParams();
 
-  const getParam = (key: string) => searchParams.get(key) || hashParams.get(key) || '';
+  let pathParams = new URLSearchParams();
+  if (!window.location.search && window.location.pathname) {
+    let decodedPath = window.location.pathname;
+    try {
+      decodedPath = decodeURIComponent(window.location.pathname);
+    } catch {
+      // ignore malformed URI sequence
+    }
+    const qIdx = decodedPath.indexOf('?');
+    if (qIdx >= 0) {
+      pathParams = new URLSearchParams(decodedPath.slice(qIdx + 1));
+    } else {
+      const paramMatch = decodedPath.match(/(?:big_auth|client_id)=.*/i);
+      if (paramMatch) {
+        pathParams = new URLSearchParams(paramMatch[0]);
+      }
+    }
+  }
+
+  const getParam = (key: string) =>
+    searchParams.get(key) || hashParams.get(key) || pathParams.get(key) || '';
 
   const mode = getParam('big_auth') || getParam('action');
   const clientId = getParam('client_id');
@@ -625,10 +661,22 @@ export async function grantAppAccessInFirestore(
     const ref = doc(db, 'users', uid, 'products', docId);
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      const existingRevoked = Array.isArray(snap.data().revokedDeviceIds)
-        ? snap.data().revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+      const data = snap.data();
+      const existingRevoked = Array.isArray(data.revokedDeviceIds)
+        ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
         : [];
-      const nextRevoked = existingRevoked.filter((id: string) => id !== currentDeviceId);
+      let nextRevoked = existingRevoked.filter((id: string) => id !== currentDeviceId);
+      if (data.status === 'revoked') {
+        const devicesSnap = await getDocs(
+          query(collection(db, 'users', uid, 'devices'), where('ownerId', '==', uid))
+        ).catch(() => null);
+        if (devicesSnap) {
+          const otherDeviceIds = devicesSnap.docs
+            .map(d => d.id)
+            .filter(id => id !== currentDeviceId);
+          nextRevoked = Array.from(new Set([...nextRevoked, ...otherDeviceIds]));
+        }
+      }
       await updateDoc(ref, {
         name: app.name.slice(0, 60),
         iconType: app.iconType || 'custom',

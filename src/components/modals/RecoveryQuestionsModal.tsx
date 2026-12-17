@@ -3,39 +3,39 @@ import { X, Shield, Info, Check, Trash2 } from 'lucide-react';
 import { SecurityQuestion } from '../../types/account';
 import {
   deleteCloudRecoveryQuestion,
+  RECOVERY_QUESTIONS_OPTIONS,
   saveCloudRecoveryQuestion,
 } from '../../services/firebaseAccountSync';
 import { MorphingDialog } from './MorphingDialog';
 
 interface RecoveryQuestionsModalProps {
   questions: SecurityQuestion[];
+  passkeysCount?: number;
   isOpen: boolean;
   isCloudAuthenticated: boolean;
   uid?: string;
   onClose: () => void;
   onRefresh: () => void;
+  onOpenPasskeys?: () => void;
 }
 
 export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
   questions,
+  passkeysCount = 0,
   isOpen,
   isCloudAuthenticated,
   uid,
   onClose,
   onRefresh,
+  onOpenPasskeys,
 }) => {
-  const [selectedQuestion, setSelectedQuestion] = useState('Qual è il nome della tua prima scuola?');
+  const [selectedQuestion, setSelectedQuestion] = useState(RECOVERY_QUESTIONS_OPTIONS[0]);
   const [answer, setAnswer] = useState('');
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const sampleQuestions = [
-    'Qual è il nome della tua prima scuola?',
-    'In quale città sono nati i tuoi genitori?',
-    'Qual era il tuo primo animale domestico?',
-    "Qual è il tuo libro o film d'infanzia preferito?",
-  ];
+  const isLastSecurityMethod = questions.length <= 1 && passkeysCount === 0;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -65,6 +65,12 @@ export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
 
   const handleRemove = async (questionId: string) => {
     setErrorMsg('');
+    if (isLastSecurityMethod) {
+      setErrorMsg(
+        'Devi mantenere attiva almeno una Domanda di recupero o una Passkey. Aggiungi prima una Passkey per poter rimuovere questa domanda.'
+      );
+      return;
+    }
     try {
       if (!isCloudAuthenticated || !uid) {
         throw new Error('Accedi prima al tuo Big Account.');
@@ -106,10 +112,10 @@ export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
       <div className="my-4 p-3.5 bg-[#0066FF]/[0.08] border border-[#0066FF]/20 rounded-xl text-xs space-y-1">
         <div className="flex items-center gap-1.5 font-semibold text-[#0066FF] dark:text-[#7EB2FF]">
           <Info className="w-4 h-4" />
-          <span>Fattore supplementare, non sostitutivo</span>
+          <span>Protezione obbligatoria (Passkey o Domanda)</span>
         </div>
         <p className="text-slate-700 dark:text-[#DCE4F2] leading-relaxed">
-          Le domande personali sono facoltative e affiancano l’email verificata per proteggere il recupero del tuo Big Account.
+          Per la sicurezza del tuo Big Account è obbligatorio avere almeno una <strong>Domanda di recupero</strong> oppure una <strong>Passkey</strong> attiva (o entrambe).
         </p>
       </div>
 
@@ -127,7 +133,7 @@ export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
       )}
 
       {questions.length > 0 && (
-        <div className="mb-5 p-3.5 bg-slate-900/[0.04] dark:bg-white/[0.05] rounded-xl border border-slate-900/10 dark:border-white/10 text-xs">
+        <div className="mb-5 p-3.5 bg-slate-900/[0.04] dark:bg-white/[0.05] rounded-xl border border-slate-900/10 dark:border-white/10 text-xs space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div>
               <span className="font-semibold text-slate-900 dark:text-white">Domanda attiva:</span>
@@ -138,14 +144,40 @@ export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
             </div>
             <button
               type="button"
+              disabled={isLastSecurityMethod}
               onClick={() => handleRemove(questions[0].questionId)}
-              className="text-[#C7353F] dark:text-red-400 hover:bg-red-500/10 p-2 rounded-lg flex items-center gap-1 transition-colors"
-              title="Rimuovi domanda"
+              className={`p-2 rounded-lg flex items-center gap-1 transition-colors ${
+                isLastSecurityMethod
+                  ? 'text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-55'
+                  : 'text-[#C7353F] dark:text-red-400 hover:bg-red-500/10'
+              }`}
+              title={
+                isLastSecurityMethod
+                  ? 'Unica protezione attiva: aggiungi prima una Passkey per poterla rimuovere'
+                  : 'Rimuovi domanda'
+              }
             >
               <Trash2 className="w-4 h-4" />
               <span className="hidden sm:inline">Rimuovi</span>
             </button>
           </div>
+          {isLastSecurityMethod && (
+            <div className="pt-2 border-t border-slate-900/[0.06] dark:border-white/[0.06] flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+              <span>Obbligatoria finché non configuri una Passkey.</span>
+              {onOpenPasskeys && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenPasskeys();
+                  }}
+                  className="font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
+                >
+                  Aggiungi Passkey
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -159,7 +191,7 @@ export const RecoveryQuestionsModal: React.FC<RecoveryQuestionsModalProps> = ({
             onChange={e => setSelectedQuestion(e.target.value)}
             className="w-full px-3 py-2 text-sm border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF] bg-white/80 dark:bg-[#1E2532] text-slate-900 dark:text-white"
           >
-            {sampleQuestions.map((q, idx) => (
+            {RECOVERY_QUESTIONS_OPTIONS.map((q, idx) => (
               <option key={idx} value={q}>
                 {q}
               </option>
