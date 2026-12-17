@@ -430,7 +430,13 @@ export default function App() {
     if (!cloudUser) return;
     const targetProduct = products.find(p => p.id === productId);
     const targetDevice = sessions.find(s => s.id === deviceId);
-    await toggleCloudProductDeviceSession(cloudUser.uid, productId, deviceId, disabled);
+    await toggleCloudProductDeviceSession(
+      cloudUser.uid,
+      productId,
+      deviceId,
+      disabled,
+      sessions.map(s => s.id)
+    );
     showToast(
       disabled
         ? `Sessione su ${targetDevice?.deviceName || 'dispositivo'} disabilitata per ${targetProduct?.name || 'la piattaforma'}`

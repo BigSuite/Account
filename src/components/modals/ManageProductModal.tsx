@@ -54,6 +54,8 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
     ? 0
     : sessions.filter(s => !revokedDeviceIds.includes(s.id)).length;
   const disabledCount = sessions.length - activeCount;
+  const isAllDevicesDisabled = sessions.length > 0 && activeCount === 0;
+  const isDisabledEverywhere = isGloballyRevoked || isAllDevicesDisabled;
 
   const morphId = product ? `morph-product-${product.id}` : undefined;
 
@@ -77,7 +79,7 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
   };
 
   const handleToggleDevice = async (deviceId: string, shouldDisable: boolean) => {
-    if (!product || isGloballyRevoked) return;
+    if (!product) return;
     setActionError('');
     setTogglingDeviceId(deviceId);
     try {
@@ -129,20 +131,20 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
           <div className="my-4 space-y-4">
             <div
               className={`p-3.5 rounded-2xl flex items-center gap-3 border ${
-                !isGloballyRevoked && !isDisabledOnCurrent
+                !isDisabledEverywhere && !isDisabledOnCurrent
                   ? 'bg-emerald-500/12 text-slate-900 dark:text-white border-emerald-500/25'
                   : 'bg-red-500/12 text-slate-900 dark:text-white border-red-500/25'
               }`}
             >
-              {!isGloballyRevoked && !isDisabledOnCurrent ? (
+              {!isDisabledEverywhere && !isDisabledOnCurrent ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : (
                 <AlertCircle className="w-5 h-5 text-[#C7353F] dark:text-red-400 shrink-0" />
               )}
               <div className="min-w-0">
                 <p className="font-bold text-sm">
-                  {isGloballyRevoked
-                    ? 'Accesso sospeso su tutti i dispositivi'
+                  {isDisabledEverywhere
+                    ? 'Accesso disabilitato ovunque'
                     : isDisabledOnCurrent
                     ? 'Disabilitato su questo dispositivo'
                     : disabledCount > 0
@@ -150,8 +152,8 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
                     : 'Accesso attivo e funzionante'}
                 </p>
                 <p className="text-xs text-slate-600 dark:text-[#B8C2D1] mt-0.5 leading-relaxed">
-                  {isGloballyRevoked
-                    ? `${product.name} non può accedere al tuo Big Account su nessun dispositivo finché non lo riattivi.`
+                  {isDisabledEverywhere
+                    ? `${product.name} è disabilitato su tutti i dispositivi, ma resta visibile sulla dashboard per permetterti di riattivarlo quando vuoi.`
                     : isDisabledOnCurrent
                     ? `La sessione di ${product.name} è disabilitata su questo dispositivo, ma rimane attiva sugli altri abilitati.`
                     : `Puoi usare ${product.name} con un clic o gestire sotto la sessione dei singoli dispositivi.`}
@@ -273,12 +275,10 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
 
                         <button
                           type="button"
-                          disabled={isGloballyRevoked || isBusyToggle}
+                          disabled={isBusyToggle}
                           onClick={() => handleToggleDevice(session.id, !isDeviceDisabled)}
                           title={
-                            isGloballyRevoked
-                              ? 'Riattiva prima la piattaforma globalmente'
-                              : isDeviceDisabled
+                            isDeviceDisabled
                               ? `Riattiva ${product.name} su questo dispositivo`
                               : `Disabilita ${product.name} su questo dispositivo`
                           }
@@ -311,7 +311,7 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
               Chiudi
             </button>
 
-            {!isGloballyRevoked ? (
+            {!isDisabledEverywhere ? (
               <button
                 type="button"
                 onClick={() => {

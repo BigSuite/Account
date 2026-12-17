@@ -264,6 +264,11 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
               <div className="mt-2 grid grid-cols-1 lg:grid-cols-3 gap-2 lg:gap-3">
                 {connectedProducts.map(product => {
                   const isAuthorized = product.status === 'authorized';
+                  const allDevicesDisabled =
+                    sessions.length > 0 &&
+                    sessions.every(s => product.revokedDeviceIds?.includes(s.id));
+                  const isDisabledEverywhere =
+                    product.globalStatus === 'revoked' || allDevicesDisabled;
                   const morphId = `morph-product-${product.id}` as const;
                   return (
                     <motion.div
@@ -293,10 +298,10 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                             {product.name}
                           </p>
                           <p className="text-[12.5px] text-slate-600 dark:text-[#A8B3C5] leading-snug mt-0.5">
-                            {!isAuthorized
-                              ? product.globalStatus === 'authorized'
-                                ? 'Disabilitato su questo dispositivo'
-                                : 'Accesso sospeso'
+                            {isDisabledEverywhere
+                              ? 'Disabilitato ovunque'
+                              : !isAuthorized
+                              ? 'Disabilitato su questo dispositivo'
                               : (product.revokedDeviceIds?.length ?? 0) > 0
                               ? `Attivo · ${product.revokedDeviceIds!.length} dis. disab.`
                               : 'Accesso autorizzato'}

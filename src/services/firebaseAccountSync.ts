@@ -1404,7 +1404,6 @@ export async function updateCloudProductStatus(
   status: 'authorized' | 'revoked'
 ): Promise<void> {
   const path = `users/${uid}/products/${productId}`;
-  const currentDeviceId = getOrCreateLocalDeviceId();
   try {
     const prodRef = doc(db, 'users', uid, 'products', productId);
     const snap = await getDoc(prodRef);
@@ -1412,10 +1411,7 @@ export async function updateCloudProductStatus(
       snap.exists() && Array.isArray(snap.data().revokedDeviceIds)
         ? snap.data().revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
         : [];
-    const nextRevoked =
-      status === 'authorized'
-        ? existingRevoked.filter((id: string) => id !== currentDeviceId)
-        : existingRevoked;
+    const nextRevoked = status === 'authorized' ? [] : existingRevoked;
 
     await updateDoc(prodRef, {
       status,
@@ -1432,7 +1428,8 @@ export async function toggleCloudProductDeviceSession(
   uid: string,
   productId: string,
   deviceId: string,
-  disabled: boolean
+  disabled: boolean,
+  allKnownDeviceIds: string[] = []
 ): Promise<void> {
   const cleanDeviceId = deviceId.trim().slice(0, 128);
   if (!cleanDeviceId) return;
@@ -1440,20 +1437,30 @@ export async function toggleCloudProductDeviceSession(
   try {
     const prodRef = doc(db, 'users', uid, 'products', productId);
     const snap = await getDoc(prodRef);
-    const existingRevoked =
-      snap.exists() && Array.isArray(snap.data().revokedDeviceIds)
-        ? snap.data().revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
-        : [];
+    const data = snap.exists() ? snap.data() : {};
+    const existingStatus = data.status === 'revoked' ? 'revoked' : 'authorized';
+    const existingRevoked = Array.isArray(data.revokedDeviceIds)
+      ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+      : [];
 
+    let nextStatus: 'authorized' | 'revoked' = existingStatus;
     let nextRevoked: string[];
+
     if (disabled) {
       const withoutTarget = existingRevoked.filter((id: string) => id !== cleanDeviceId);
       nextRevoked = [...withoutTarget.slice(-49), cleanDeviceId];
+    } else if (existingStatus === 'revoked') {
+      nextStatus = 'authorized';
+      const others = Array.from(new Set([...existingRevoked, ...allKnownDeviceIds])).filter(
+        id => id !== cleanDeviceId
+      );
+      nextRevoked = others;
     } else {
       nextRevoked = existingRevoked.filter((id: string) => id !== cleanDeviceId);
     }
 
     await updateDoc(prodRef, {
+      status: nextStatus,
       revokedDeviceIds: nextRevoked.slice(0, 50),
       updatedAt: serverTimestamp(),
     });
