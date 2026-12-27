@@ -146,6 +146,8 @@ export default function App() {
   // Stati modali principali e fogli Control Center
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<BigAuthModalMode>('login');
+  const [isPasswordRecoveryFlowActive, setIsPasswordRecoveryFlowActive] = useState(false);
+  const [isPasswordRecoveryFlowActive, setIsPasswordRecoveryFlowActive] = useState(false);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [isSecuritySheetOpen, setIsSecuritySheetOpen] = useState(false);
   const [isDevicesSheetOpen, setIsDevicesSheetOpen] = useState(false);
@@ -590,6 +592,7 @@ export default function App() {
       passkeysLoaded &&
       questionsLoaded &&
       !isLocked &&
+      !isPasswordRecoveryFlowActive &&
       !vaultNeedsUnlock &&
       !deletionExpiredPendingReauth &&
       passkeys.length === 0 &&
@@ -605,6 +608,7 @@ export default function App() {
             user={user}
             uid={cloudUser?.uid}
             isCloudAuthenticated={Boolean(cloudUser && authReady)}
+            isCheckingAuth={!authReady}
             onOpenAuth={openAuthModal}
             onExitAuthorizeMode={exitAuthorizeMode}
             onSwitchAccount={() => openAuthModal('login')}
@@ -615,6 +619,7 @@ export default function App() {
             initialMode={authModalMode}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
+            onRecoveryFlowChange={setIsPasswordRecoveryFlowActive}
           />
 
           <MandatorySecurityModal
@@ -649,6 +654,7 @@ export default function App() {
             initialMode={authModalMode}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
+            onRecoveryFlowChange={setIsPasswordRecoveryFlowActive}
           />
           {toastMessage && (
             <div className="fixed bottom-6 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 big-modal-glass px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap">
@@ -657,24 +663,26 @@ export default function App() {
           )}
         </>
       ) : !authReady ? (
-        <div className="min-h-screen big-canvas flex flex-col items-center justify-center px-4">
+        <div className="min-h-screen big-canvas flex flex-col items-center justify-center px-4 text-center">
           <div className="inline-flex items-center gap-2.5 bg-[#E3EEFF] rounded-full px-6 py-3 shadow-[0_14px_34px_rgba(0,48,130,0.16)] border border-[#0066FF]/20 dark:border-white/75 select-none">
             <BigHorizontalWordmark className="h-9 w-auto" />
             <span className="text-[26px] font-medium tracking-[-0.025em] text-[#062B63] leading-none pb-0.5 whitespace-nowrap">
               account
             </span>
           </div>
-          <p className="mt-4 text-xs font-medium text-slate-600 dark:text-[#A8B3C5]">
-            Verifica della sessione in corso...
+          <div className="mt-5 w-7 h-7 rounded-full border-[2.5px] border-[#0066FF]/20 border-t-[#0066FF] animate-spin" />
+          <p className="mt-3 text-sm font-medium text-slate-700 dark:text-[#DCE4F2]">
+            Sto verificando il tuo account Big...
           </p>
         </div>
-      ) : !cloudUser ? (
+      ) : !cloudUser || isPasswordRecoveryFlowActive ? (
         <>
           <BigUnauthenticatedWelcome
             themePreference={themePreference}
             onChangeTheme={setThemePreference}
             onSecretAdminTrigger={() => setIsAdminRoute(true)}
             onSuccess={msg => showToast(msg)}
+            onRecoveryFlowChange={setIsPasswordRecoveryFlowActive}
           />
           {toastMessage && (
             <div className="fixed bottom-6 left-1/2 -translate-x-1/2 sm:left-auto sm:right-6 sm:translate-x-0 z-50 big-modal-glass px-4 py-2.5 rounded-xl text-xs font-medium whitespace-nowrap">
@@ -740,6 +748,7 @@ export default function App() {
             initialMode={authModalMode}
             onClose={() => setIsAuthModalOpen(false)}
             onSuccess={msg => showToast(msg)}
+            onRecoveryFlowChange={setIsPasswordRecoveryFlowActive}
           />
 
           {/* Popup con espansione morphing dalle tile ed effetto blur */}
@@ -802,6 +811,7 @@ export default function App() {
           <ChangePasswordModal
             isOpen={isChangePasswordOpen}
             isCloudAuthenticated={Boolean(cloudUser)}
+            userEmail={user.email}
             onClose={() => setIsChangePasswordOpen(false)}
             onSuccess={() => showToast('Password modificata con successo')}
           />

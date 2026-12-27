@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { detectDeviceMetadata } from '../../firebase';
 import { auth } from '../../firebase';
-import { isBlindedAuthEmail } from '../../services/cryptoVault';
+import { deriveRecoveryLookupId, isBlindedAuthEmail } from '../../services/cryptoVault';
 import { PasskeyCredential } from '../../types/account';
 import {
   createCloudPasskey,
@@ -140,9 +140,14 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
       const loginIdentifierForPrf = auth.currentUser?.email || userEmail;
       if (loginIdentifierForPrf) {
         try {
+          const lookupId =
+            userEmail && !isBlindedAuthEmail(userEmail)
+              ? await deriveRecoveryLookupId(userEmail)
+              : undefined;
           await enrollPasskeyQuickLoginWithPrf({
             uid,
             email: loginIdentifierForPrf,
+            lookupId,
             displayName: userDisplayName || 'Utente Big',
             passkey: savedCred,
             password: createPassword,
@@ -225,9 +230,14 @@ export const ManagePasskeysModal: React.FC<ManagePasskeysModalProps> = ({
 
     try {
       await verifyCurrentPasswordForSensitiveAction(bindPassword);
+      const lookupId =
+        userEmail && !isBlindedAuthEmail(userEmail)
+          ? await deriveRecoveryLookupId(userEmail)
+          : undefined;
       await enrollPasskeyQuickLoginWithPrf({
         uid,
         email: loginIdentifierForPrf,
+        lookupId,
         displayName: userDisplayName || 'Utente Big',
         passkey: bindingPasskey,
         password: bindPassword,

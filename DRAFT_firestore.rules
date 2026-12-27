@@ -188,6 +188,25 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidRecoveryVault(data, lookupId) {
+      return data.keys().hasAll(['lookupId', 'ownerId', 'vaultVersion', 'hintSalt', 'hintIv', 'hintCiphertext', 'hasPasskey', 'questionsCount', 'updatedAt']) &&
+        data.keys().hasOnly(['lookupId', 'ownerId', 'vaultVersion', 'hintSalt', 'hintIv', 'hintCiphertext', 'hasPasskey', 'questionsCount', 'questionsMetaIv', 'questionsMetaCiphertext', 'qWrapSalt', 'qWrapIv', 'qWrapCiphertext', 'updatedAt']) &&
+        data.lookupId is string && data.lookupId == lookupId && data.lookupId.size() == 35 && data.lookupId.matches('^rl_[0-9a-f]{32}$') &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.vaultVersion is number && data.vaultVersion == 1 &&
+        data.hintSalt is string && data.hintSalt.size() >= 8 && data.hintSalt.size() <= 64 &&
+        data.hintIv is string && data.hintIv.size() >= 8 && data.hintIv.size() <= 64 &&
+        data.hintCiphertext is string && data.hintCiphertext.size() >= 16 && data.hintCiphertext.size() <= 2048 &&
+        data.hasPasskey is bool &&
+        data.questionsCount is number && data.questionsCount >= 0 && data.questionsCount <= 3 &&
+        (!('questionsMetaIv' in data) || (data.questionsMetaIv is string && data.questionsMetaIv.size() >= 8 && data.questionsMetaIv.size() <= 64)) &&
+        (!('questionsMetaCiphertext' in data) || (data.questionsMetaCiphertext is string && data.questionsMetaCiphertext.size() >= 16 && data.questionsMetaCiphertext.size() <= 4096)) &&
+        (!('qWrapSalt' in data) || (data.qWrapSalt is string && data.qWrapSalt.size() >= 16 && data.qWrapSalt.size() <= 64)) &&
+        (!('qWrapIv' in data) || (data.qWrapIv is string && data.qWrapIv.size() >= 8 && data.qWrapIv.size() <= 64)) &&
+        (!('qWrapCiphertext' in data) || (data.qWrapCiphertext is string && data.qWrapCiphertext.size() >= 16 && data.qWrapCiphertext.size() <= 2048)) &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -427,6 +446,30 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['passcodeSalt', 'passcodeHash', 'updatedAt']);
 
       allow delete: if false;
+    }
+
+    // 10. Zero-Knowledge Recovery Vault (/recovery_vault/{lookupId})
+    // Accessible only by exact irreversible PBKDF2 lookupId (never listable). Contains zero plaintext PII.
+    match /recovery_vault/{lookupId} {
+      allow get: if isValidId(lookupId) && lookupId.matches('^rl_[0-9a-f]{32}$');
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+        isValidId(lookupId) &&
+        isValidRecoveryVault(incoming(), lookupId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(lookupId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidRecoveryVault(incoming(), lookupId) &&
+        incoming().lookupId == existing().lookupId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time;
+
+      allow delete: if isSignedIn() &&
+        isValidId(lookupId) &&
+        existing().ownerId == request.auth.uid;
     }
   }
 }

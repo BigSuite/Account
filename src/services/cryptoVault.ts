@@ -271,3 +271,199 @@ export function clearCachedDekForUser(uid?: string): void {
     // Ignore storage error
   }
 }
+
+// --- Zero-Knowledge Recovery Vault Helpers ---
+
+const RECOVERY_LOOKUP_PEPPER = 'big-account-recovery-lookup-id-v1';
+const RECOVERY_ANSWER_ITERATIONS = 210000;
+
+/**
+ * Deriva un ID deterministico irreversibile (distinto da quello usato su Firebase Auth)
+ * per individuare il vault di recupero senza mai esporre l'email su Firestore.
+ */
+export async function deriveRecoveryLookupId(realEmail: string): Promise<string> {
+  const normalized = realEmail.trim().toLowerCase();
+  const enc = new TextEncoder();
+  const material = await crypto.subtle.importKey(
+    'raw',
+    toExactBuffer(enc.encode(normalized)),
+    'PBKDF2',
+    false,
+    ['deriveBits']
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(enc.encode(RECOVERY_LOOKUP_PEPPER)),
+      iterations: 60000,
+      hash: 'SHA-256',
+    },
+    material,
+    128
+  );
+  const bytes = new Uint8Array(bits);
+  const hex = Array.from(bytes)
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+  return `rl_${hex}`;
+}
+
+async function deriveEmailMetaKey(realEmail: string, salt: Uint8Array): Promise<CryptoKey> {
+  const normalized = realEmail.trim().toLowerCase();
+  const enc = new TextEncoder().encode(`big_meta_${normalized}`);
+  const material = await crypto.subtle.importKey('raw', toExactBuffer(enc), 'PBKDF2', false, [
+    'deriveKey',
+  ]);
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(salt),
+      iterations: 50000,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+export async function encryptWithEmailKey(
+  realEmail: string,
+  saltB64: string,
+  payload: unknown
+): Promise<{ iv: string; ciphertext: string }> {
+  const salt = fromBase64Url(saltB64);
+  const key = await deriveEmailMetaKey(realEmail, salt);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    key,
+    toExactBuffer(encoded)
+  );
+  return {
+    iv: toBase64Url(iv),
+    ciphertext: toBase64Url(ct),
+  };
+}
+
+export async function decryptWithEmailKey<T>(
+  realEmail: string,
+  saltB64: string,
+  ivB64: string,
+  ciphertextB64: string
+): Promise<T> {
+  const salt = fromBase64Url(saltB64);
+  const key = await deriveEmailMetaKey(realEmail, salt);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(fromBase64Url(ivB64)) },
+    key,
+    toExactBuffer(fromBase64Url(ciphertextB64))
+  );
+  return JSON.parse(new TextDecoder().decode(plainBuf)) as T;
+}
+
+export function normalizeRecoveryAnswersKey(realEmail: string, answers: string[]): string {
+  const normalizedEmail = realEmail.trim().toLowerCase();
+  const normalizedAnswers = answers.map(a => a.trim().toLowerCase().replace(/\s+/g, ' '));
+  return `${normalizedEmail}||${normalizedAnswers.join('||')}`;
+}
+
+export async function wrapCredentialWithAnswers(
+  realEmail: string,
+  answers: string[],
+  credentialPayload: { authEmail: string; secret: string }
+): Promise<{ qWrapSalt: string; qWrapIv: string; qWrapCiphertext: string }> {
+  const salt = new Uint8Array(16);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(salt);
+  crypto.getRandomValues(iv);
+
+  const combined = normalizeRecoveryAnswersKey(realEmail, answers);
+  const material = await crypto.subtle.importKey(
+    'raw',
+    toExactBuffer(new TextEncoder().encode(combined)),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(salt),
+      iterations: RECOVERY_ANSWER_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt']
+  );
+
+  const encoded = new TextEncoder().encode(JSON.stringify(credentialPayload));
+  const ct = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    key,
+    toExactBuffer(encoded)
+  );
+  return {
+    qWrapSalt: toBase64Url(salt),
+    qWrapIv: toBase64Url(iv),
+    qWrapCiphertext: toBase64Url(ct),
+  };
+}
+
+export async function unwrapCredentialWithAnswers(
+  realEmail: string,
+  answers: string[],
+  qWrapSaltB64: string,
+  qWrapIvB64: string,
+  qWrapCiphertextB64: string
+): Promise<{ authEmail: string; secret: string }> {
+  const salt = fromBase64Url(qWrapSaltB64);
+  const iv = fromBase64Url(qWrapIvB64);
+  const combined = normalizeRecoveryAnswersKey(realEmail, answers);
+
+  const material = await crypto.subtle.importKey(
+    'raw',
+    toExactBuffer(new TextEncoder().encode(combined)),
+    'PBKDF2',
+    false,
+    ['deriveKey']
+  );
+  const key = await crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: toExactBuffer(salt),
+      iterations: RECOVERY_ANSWER_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: toExactBuffer(iv) },
+    key,
+    toExactBuffer(fromBase64Url(qWrapCiphertextB64))
+  );
+  const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+    authEmail?: string;
+    secret?: string;
+  };
+  if (!parsed.authEmail || !parsed.secret) {
+    throw new Error('Credenziali recuperate incomplete.');
+  }
+  return { authEmail: parsed.authEmail, secret: parsed.secret };
+}
+
+export function generateRandomSaltB64(byteLength = 16): string {
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
+  return toBase64Url(bytes);
+}
+

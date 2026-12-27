@@ -401,6 +401,79 @@
         }
       },
       "required": ["adminUid", "passcodeSalt", "passcodeHash", "createdAt", "updatedAt"]
+    },
+    "RecoveryVault": {
+      "title": "RecoveryVault",
+      "description": "Zero-knowledge encrypted recovery envelope keyed by an irreversible PBKDF2 lookup ID derived from the user email. Stores no plaintext email, name, or password.",
+      "type": "object",
+      "properties": {
+        "lookupId": {
+          "type": "string",
+          "minLength": 35,
+          "maxLength": 35,
+          "pattern": "^rl_[0-9a-f]{32}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "vaultVersion": {
+          "type": "number"
+        },
+        "hintSalt": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "hintIv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "hintCiphertext": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 2048
+        },
+        "hasPasskey": {
+          "type": "boolean"
+        },
+        "questionsCount": {
+          "type": "number"
+        },
+        "questionsMetaIv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "questionsMetaCiphertext": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 4096
+        },
+        "qWrapSalt": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "qWrapIv": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64
+        },
+        "qWrapCiphertext": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 2048
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["lookupId", "ownerId", "vaultVersion", "hintSalt", "hintIv", "hintCiphertext", "hasPasskey", "questionsCount", "updatedAt"]
     }
   },
   "firestore": {
@@ -439,6 +512,10 @@
     "/system/{docId}": {
       "schema": { "$ref": "#/entities/SystemAdminConfig" },
       "description": "Single-owner admin configuration document (admin_config) protecting Big Connect administration."
+    },
+    "/recovery_vault/{lookupId}": {
+      "schema": { "$ref": "#/entities/RecoveryVault" },
+      "description": "Zero-knowledge encrypted recovery envelope accessible only by exact PBKDF2 lookupId (never listable)."
     }
   }
 }

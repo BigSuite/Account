@@ -64,6 +64,11 @@ import {
   unwrapDekWithSecret,
   wrapDekWithSecret,
 } from './cryptoVault';
+import {
+  deleteCloudRecoveryVaultForEmail,
+  RecoveryQuestionItem,
+  syncCloudRecoveryVault,
+} from './recoveryVaultService';
 
 const DEVICE_ACCOUNTS_KEY = 'big_device_local_accounts_v1';
 export const DELETION_WINDOW_MS = 12 * 60 * 60 * 1000;
@@ -342,6 +347,8 @@ export async function registerBigAccountWithFirebase(params: {
   birthDate: string;
   gender: string;
   recoveryQuestion?: { questionText: string; answer: string };
+  recoveryQuestions?: RecoveryQuestionItem[];
+  willCreatePasskey?: boolean;
 }): Promise<User> {
   const cleanEmail = params.email.trim().slice(0, 160);
   const cleanFirst = params.firstName.trim().slice(0, 60);
@@ -379,11 +386,29 @@ export async function registerBigAccountWithFirebase(params: {
       activateDevice: true,
     });
 
-    if (params.recoveryQuestion?.answer.trim()) {
-      await saveCloudRecoveryQuestion(cred.user.uid, {
-        questionText: params.recoveryQuestion.questionText,
-        answer: params.recoveryQuestion.answer.trim(),
+    const allQuestions: RecoveryQuestionItem[] =
+      params.recoveryQuestions && params.recoveryQuestions.length > 0
+        ? params.recoveryQuestions.filter(q => q.answer.trim().length >= 2).slice(0, 3)
+        : params.recoveryQuestion?.answer.trim()
+        ? [{ questionText: params.recoveryQuestion.questionText, answer: params.recoveryQuestion.answer.trim() }]
+        : [];
+
+    if (allQuestions.length > 0) {
+      await saveCloudRecoveryQuestions(cred.user.uid, allQuestions, {
+        realEmail: cleanEmail,
+        firstName: cleanFirst,
+        currentPassword: params.password,
+        hasPasskey: Boolean(params.willCreatePasskey),
       });
+    } else {
+      await syncCloudRecoveryVault({
+        uid: cred.user.uid,
+        realEmail: cleanEmail,
+        firstName: cleanFirst,
+        authEmail: cred.user.email || blindedAuthEmail,
+        currentPassword: params.password,
+        hasPasskey: Boolean(params.willCreatePasskey),
+      }).catch(() => undefined);
     }
 
     return cred.user;
@@ -432,6 +457,37 @@ export async function signInBigAccountWithFirebase(
       throw new Error(
         'Questo Big Account aveva superato le 12 ore dalla richiesta di eliminazione ed è stato rimosso definitivamente.'
       );
+    }
+    // Aggiorna in background il vault di recupero (nome per il saluto + stato passkey) per gli account esistenti
+    if (!isBlindedAuthEmail(cleanEmail)) {
+      void (async () => {
+        try {
+          const [pSnap, pkSnap] = await Promise.all([
+            getDoc(doc(db, 'users', cred.user.uid, 'private', 'profile')),
+            getDocs(
+              query(collection(db, 'users', cred.user.uid, 'passkeys'), where('ownerId', '==', cred.user.uid))
+            ),
+          ]);
+          const dek = getCachedDekForUser(cred.user.uid);
+          let firstName = 'Utente';
+          if (dek && pSnap.exists() && pSnap.data().vaultVersion === 1) {
+            const pData = pSnap.data();
+            const pii = await decryptProfileWithDek(dek, String(pData.iv), String(pData.ciphertext));
+            firstName = pii.firstName || 'Utente';
+          }
+          await syncCloudRecoveryVault({
+            uid: cred.user.uid,
+            realEmail: cleanEmail,
+            firstName,
+            authEmail: cred.user.email || blindedAuthEmail,
+            currentPassword: password,
+            hasPasskey: pkSnap.size > 0,
+            preserveExistingQuestionsIfOmitted: true,
+          });
+        } catch {
+          // Non-critical background sync
+        }
+      })();
     }
     return cred.user;
   } finally {
@@ -490,7 +546,8 @@ export async function refreshBigEmailVerification(uid: string): Promise<boolean>
 
 export async function changeCloudPassword(
   currentPassword: string,
-  newPassword: string
+  newPassword: string,
+  options?: { realEmail?: string; recoveryAnswers?: string[] }
 ): Promise<void> {
   const currentUser = auth.currentUser;
   if (!currentUser || !currentUser.email) {
@@ -518,11 +575,21 @@ export async function changeCloudPassword(
   await updatePassword(currentUser, newPassword);
   clearDevicePasskeyQuickLogin(currentUser.uid);
 
+  let resolvedRealEmail = (options?.realEmail || '').trim();
+  let resolvedFirstName = 'Utente';
+
   if (profileSnap.exists() && dek) {
     const pData = profileSnap.data();
     const newWrap = await wrapDekWithSecret(dek, newPassword);
     cacheActiveDekForUser(currentUser.uid, dek);
     if (pData.vaultVersion === 1) {
+      try {
+        const pii = await decryptProfileWithDek(dek, String(pData.iv), String(pData.ciphertext));
+        if (!resolvedRealEmail && pii.email) resolvedRealEmail = pii.email;
+        if (pii.firstName) resolvedFirstName = pii.firstName;
+      } catch {
+        // Ignore
+      }
       await setDoc(profileRef, {
         ownerId: currentUser.uid,
         vaultVersion: 1,
@@ -537,6 +604,46 @@ export async function changeCloudPassword(
         isEmailVerified: Boolean(currentUser.emailVerified),
         updatedAt: serverTimestamp(),
       });
+    }
+  }
+
+  // Aggiorna il vault di recupero così le domande e il codice email funzioneranno subito con la nuova password
+  if (resolvedRealEmail && !isBlindedAuthEmail(resolvedRealEmail)) {
+    try {
+      const [pkSnap, qSnap] = await Promise.all([
+        getDocs(
+          query(collection(db, 'users', currentUser.uid, 'passkeys'), where('ownerId', '==', currentUser.uid))
+        ),
+        getDocs(
+          query(
+            collection(db, 'users', currentUser.uid, 'recovery_questions'),
+            where('ownerId', '==', currentUser.uid)
+          )
+        ),
+      ]);
+      const recoveryQuestionsWithAnswers: RecoveryQuestionItem[] | undefined =
+        options?.recoveryAnswers && options.recoveryAnswers.length > 0 && qSnap.size > 0
+          ? qSnap.docs
+              .sort((a, b) => a.id.localeCompare(b.id))
+              .map((d, idx) => ({
+                questionText: String(d.data().questionText || ''),
+                answer: options.recoveryAnswers?.[idx] || '',
+              }))
+              .filter(item => item.questionText.length >= 5 && item.answer.trim().length >= 2)
+          : undefined;
+
+      await syncCloudRecoveryVault({
+        uid: currentUser.uid,
+        realEmail: resolvedRealEmail,
+        firstName: resolvedFirstName,
+        authEmail: currentUser.email,
+        currentPassword: newPassword,
+        hasPasskey: pkSnap.size > 0,
+        recoveryQuestions: recoveryQuestionsWithAnswers,
+        preserveExistingQuestionsIfOmitted: !recoveryQuestionsWithAnswers,
+      });
+    } catch {
+      // Non-blocking vault sync
     }
   }
 }
@@ -1759,42 +1866,109 @@ export async function signInWithPasskeyToFirebase(
   }
 }
 
-export async function saveCloudRecoveryQuestion(
-  uid: string,
-  input: { questionText: string; answer: string }
-): Promise<void> {
-  const questionId = 'q-1';
-  const path = `users/${uid}/recovery_questions/${questionId}`;
+export async function signInWithPasskeyForRecovery(
+  target?: string | { credentialId?: string; email?: string }
+): Promise<{ user: User; authEmail: string; secret: string; uid: string; credentialId: string }> {
+  const unlocked = await authenticateWithPasskeyQuickLogin(target);
   try {
-    const salt = randomHex(12);
-    const answerHash = await sha256HexWithSalt(input.answer, salt);
-    const ref = doc(db, 'users', uid, 'recovery_questions', questionId);
-    const existing = await getDoc(ref);
-    if (existing.exists()) {
-      await updateDoc(ref, {
-        questionText: input.questionText.trim().slice(0, 160),
-        answerHash,
-        salt,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        ownerId: uid,
-        questionText: input.questionText.trim().slice(0, 160),
-        answerHash,
-        salt,
-        configuredAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+    const fbUser = await signInBigAccountWithFirebase(unlocked.email, unlocked.secret);
+    return {
+      user: fbUser,
+      authEmail: unlocked.email,
+      secret: unlocked.secret,
+      uid: unlocked.uid,
+      credentialId: unlocked.credentialId,
+    };
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code || '')
+        : '';
+    if (
+      code === 'auth/user-not-found' ||
+      code === 'auth/user-disabled' ||
+      code === 'auth/invalid-credential'
+    ) {
+      clearDevicePasskeyQuickLogin(unlocked.uid, unlocked.credentialId);
+    }
+    throw err;
+  }
+}
+
+export async function saveCloudRecoveryQuestions(
+  uid: string,
+  items: RecoveryQuestionItem[],
+  vaultContext?: {
+    realEmail?: string;
+    firstName?: string;
+    currentPassword?: string;
+    hasPasskey?: boolean;
+  }
+): Promise<void> {
+  const cleanItems = items
+    .map(i => ({ questionText: i.questionText.trim().slice(0, 160), answer: i.answer.trim() }))
+    .filter(i => i.questionText.length >= 5 && i.answer.length >= 2)
+    .slice(0, 3);
+
+  if (cleanItems.length === 0) {
+    throw new Error('Inserisci almeno una domanda di recupero con una risposta valida.');
+  }
+
+  const basePath = `users/${uid}/recovery_questions`;
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'users', uid, 'recovery_questions'), where('ownerId', '==', uid))
+    );
+    const keepIds = new Set(cleanItems.map((_, idx) => `q-${idx + 1}`));
+    for (const d of existingSnap.docs) {
+      if (!keepIds.has(d.id)) {
+        await deleteDoc(d.ref).catch(() => undefined);
+      }
     }
 
-    // Collega la domanda di recupero anche allo sblocco d'emergenza della chiave DEK del profilo cifrato
+    for (let i = 0; i < cleanItems.length; i++) {
+      const qId = `q-${i + 1}`;
+      const qItem = cleanItems[i];
+      const salt = randomHex(12);
+      const answerHash = await sha256HexWithSalt(qItem.answer, salt);
+      const ref = doc(db, 'users', uid, 'recovery_questions', qId);
+      const existing = await getDoc(ref);
+      if (existing.exists()) {
+        await updateDoc(ref, {
+          questionText: qItem.questionText,
+          answerHash,
+          salt,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          ownerId: uid,
+          questionText: qItem.questionText,
+          answerHash,
+          salt,
+          configuredAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    // Collega la prima domanda anche allo sblocco d'emergenza della chiave DEK del profilo cifrato
     const dek = getCachedDekForUser(uid);
     const profileRef = doc(db, 'users', uid, 'private', 'profile');
     const profileSnap = await getDoc(profileRef);
+    let resolvedEmail = (vaultContext?.realEmail || '').trim();
+    let resolvedFirstName = (vaultContext?.firstName || '').trim();
+
     if (dek && profileSnap.exists() && profileSnap.data().vaultVersion === 1) {
       const pData = profileSnap.data();
-      const recoveryWrap = await wrapDekWithSecret(dek, input.answer, true);
+      try {
+        const pii = await decryptProfileWithDek(dek, String(pData.iv), String(pData.ciphertext));
+        if (!resolvedEmail && pii.email) resolvedEmail = pii.email;
+        if (!resolvedFirstName && pii.firstName) resolvedFirstName = pii.firstName;
+      } catch {
+        // Ignore decrypt fallback
+      }
+      const recoveryWrap = await wrapDekWithSecret(dek, cleanItems[0].answer, true);
       await setDoc(profileRef, {
         ownerId: uid,
         vaultVersion: 1,
@@ -1818,9 +1992,40 @@ export async function saveCloudRecoveryQuestion(
       query(collection(db, 'users', uid, 'recovery_questions'), where('ownerId', '==', uid))
     );
     await updateCloudSecurityCounts(uid, pkSnap.size, qSnap.size);
+
+    // Sincronizza il vault di recupero esterno così queste domande funzioneranno per sbloccare l'account da password dimenticata
+    if (
+      vaultContext?.currentPassword &&
+      resolvedEmail &&
+      !isBlindedAuthEmail(resolvedEmail) &&
+      auth.currentUser?.email
+    ) {
+      await syncCloudRecoveryVault({
+        uid,
+        realEmail: resolvedEmail,
+        firstName: resolvedFirstName || 'Utente',
+        authEmail: auth.currentUser.email,
+        currentPassword: vaultContext.currentPassword,
+        hasPasskey:
+          vaultContext.hasPasskey !== undefined ? vaultContext.hasPasskey : pkSnap.size > 0,
+        recoveryQuestions: cleanItems,
+      }).catch(() => undefined);
+    }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.WRITE, basePath);
   }
+}
+
+export async function saveCloudRecoveryQuestion(
+  uid: string,
+  input: { questionText: string; answer: string },
+  currentPassword?: string
+): Promise<void> {
+  await saveCloudRecoveryQuestions(
+    uid,
+    [{ questionText: input.questionText, answer: input.answer }],
+    currentPassword ? { currentPassword } : undefined
+  );
 }
 
 export async function deleteCloudRecoveryQuestion(uid: string, questionId = 'q-1'): Promise<void> {
@@ -1965,6 +2170,23 @@ export async function finalizeExpiredCloudDeletion(
       await deleteDoc(d.ref).catch(() => undefined);
     }
   };
+
+  // Elimina anche il vault di recupero esterno se riusciamo a leggere l'email dal profilo cifrato
+  try {
+    const dek = getCachedDekForUser(uid);
+    if (dek) {
+      const pSnap = await getDoc(doc(db, 'users', uid, 'private', 'profile'));
+      if (pSnap.exists() && pSnap.data().vaultVersion === 1) {
+        const pData = pSnap.data();
+        const pii = await decryptProfileWithDek(dek, String(pData.iv), String(pData.ciphertext));
+        if (pii.email) {
+          await deleteCloudRecoveryVaultForEmail(pii.email);
+        }
+      }
+    }
+  } catch {
+    // Non-critical cleanup
+  }
 
   await deleteSubcollection('products').catch(() => undefined);
   await deleteSubcollection('devices').catch(() => undefined);

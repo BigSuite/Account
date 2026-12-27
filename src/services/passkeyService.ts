@@ -53,6 +53,7 @@ export interface VerifiedPasskeyResult {
 export interface QuickLoginVaultEntry {
   uid: string;
   email: string;
+  lookupId?: string;
   displayName: string;
   passkeyName?: string;
   credentialId: string;
@@ -685,6 +686,7 @@ export function updateQuickLoginPasskeyName(credentialId: string, passkeyName: s
 export async function enrollPasskeyQuickLoginWithPrf(params: {
   uid: string;
   email: string;
+  lookupId?: string;
   displayName: string;
   passkey: PasskeyCredential;
   password: string;
@@ -728,6 +730,7 @@ export async function enrollPasskeyQuickLoginWithPrf(params: {
   const entry: QuickLoginVaultEntry = {
     uid: params.uid,
     email: maskEmail(params.email),
+    ...(params.lookupId ? { lookupId: params.lookupId } : {}),
     displayName: params.displayName,
     passkeyName: params.passkey.name || 'Passkey su questo dispositivo',
     credentialId: params.passkey.credentialId,

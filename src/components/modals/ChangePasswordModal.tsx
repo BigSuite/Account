@@ -7,6 +7,7 @@ import { changeCloudPassword, mapFirebaseAuthError } from '../../services/fireba
 interface ChangePasswordModalProps {
   isOpen: boolean;
   isCloudAuthenticated?: boolean;
+  userEmail?: string;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -14,6 +15,7 @@ interface ChangePasswordModalProps {
 export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
   isOpen,
   isCloudAuthenticated,
+  userEmail,
   onClose,
   onSuccess,
 }) => {
@@ -60,7 +62,7 @@ export const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({
       if (!isCloudAuthenticated) {
         throw new Error('Accedi prima al tuo Big Account.');
       }
-      await changeCloudPassword(currentPassword, newPassword);
+      await changeCloudPassword(currentPassword, newPassword, { realEmail: userEmail });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');

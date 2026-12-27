@@ -33,6 +33,7 @@ interface BigAuthorizeScreenProps {
   user: UserProfile;
   uid?: string;
   isCloudAuthenticated: boolean;
+  isCheckingAuth?: boolean;
   onOpenAuth: (mode: BigAuthModalMode) => void;
   onExitAuthorizeMode: () => void;
   onSwitchAccount: () => void;
@@ -43,6 +44,7 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
   user,
   uid,
   isCloudAuthenticated,
+  isCheckingAuth = false,
   onOpenAuth,
   onExitAuthorizeMode,
   onSwitchAccount,
@@ -218,6 +220,19 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
               <p className="text-xs text-slate-600 dark:text-[#B8C2D1]">
                 Abbiamo connesso <strong>{resolvedApp?.name || request.clientId}</strong> al tuo Big Account. Puoi chiudere questa finestra.
               </p>
+            </div>
+          ) : isCheckingAuth ? (
+            /* 1b. Controllo sessione attiva PRIMA di mostrare login o consenso */
+            <div className="py-10 px-4 text-center space-y-4">
+              <div className="w-10 h-10 rounded-full border-[3px] border-[#0066FF]/20 border-t-[#0066FF] animate-spin mx-auto" />
+              <div className="space-y-1">
+                <p className="text-base font-semibold text-slate-900 dark:text-white">
+                  Sto verificando il tuo account Big...
+                </p>
+                <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
+                  Un istante, controllo se sei già connesso su questo dispositivo così non devi rifare l’accesso.
+                </p>
+              </div>
             </div>
           ) : !isCloudAuthenticated ? (
             /* 2. Utente NON ancora connesso: Accedi o Crea Big Account direttamente */

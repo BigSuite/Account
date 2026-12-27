@@ -21,7 +21,7 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function buildBigEmailTemplates(baseUrl = 'https://bigsuite.github.io/account'): {
+export function buildBigEmailTemplates(baseUrl = 'https://bigsuite.github.io/Account'): {
   verification: BrandedEmailTemplateSpec;
   recovery: BrandedEmailTemplateSpec;
 } {

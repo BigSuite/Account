@@ -83,10 +83,10 @@ export const AdminConnectDashboard: React.FC<AdminConnectDashboardProps> = ({
   const detectedCurrentBaseUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}${window.location.pathname.replace(/\/index\.html$/i, '').replace(/\/$/, '')}`
-      : 'https://bigsuite.github.io/account';
+      : 'https://bigsuite.github.io/Account';
 
   const activeSnippetBaseUrl =
-    snippetTargetBase === 'github' ? 'https://bigsuite.github.io/account' : detectedCurrentBaseUrl;
+    snippetTargetBase === 'github' ? 'https://bigsuite.github.io/Account' : detectedCurrentBaseUrl;
 
   const emailTemplates = buildBigEmailTemplates(activeSnippetBaseUrl);
 
@@ -808,7 +808,7 @@ export const AdminConnectDashboard: React.FC<AdminConnectDashboardProps> = ({
                             : 'text-slate-600 dark:text-[#A8B3C5]'
                         }`}
                       >
-                        bigsuite.github.io/account
+                        bigsuite.github.io/Account
                       </button>
                       <button
                         type="button"

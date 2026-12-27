@@ -9,7 +9,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { auth, detectDeviceMetadata } from '../../firebase';
-import { isBlindedAuthEmail } from '../../services/cryptoVault';
+import { deriveRecoveryLookupId, isBlindedAuthEmail } from '../../services/cryptoVault';
 import {
   createCloudPasskey,
   mapFirebaseAuthError,
@@ -73,18 +73,28 @@ export const MandatorySecurityModal: React.FC<MandatorySecurityModalProps> = ({
     const trimmed = answer.trim();
     if (!uid) return;
     if (trimmed.length < 2) {
-      setErrorMsg('Inserisci una risposta valida di almeno 2 caratteri.');
+      setErrorMsg('Scrivi una risposta valida di almeno 2 caratteri, così potrò riconoscerti.');
+      return;
+    }
+    if (!password) {
+      setErrorMsg('Inserisci la tua password attuale: mi serve per sigillare il recupero in modo sicuro.');
       return;
     }
     setErrorMsg('');
     setIsSaving(true);
     try {
-      await saveCloudRecoveryQuestion(uid, {
-        questionText: selectedQuestion,
-        answer: trimmed,
-      });
+      await verifyCurrentPasswordForSensitiveAction(password);
+      await saveCloudRecoveryQuestion(
+        uid,
+        {
+          questionText: selectedQuestion,
+          answer: trimmed,
+        },
+        password
+      );
       setAnswer('');
-      onSuccess('Domanda di recupero salvata! Il tuo Big Account ora è protetto.');
+      setPassword('');
+      onSuccess('Perfetto, ho salvato la tua domanda di recupero! Ora il tuo account è al sicuro.');
     } catch (err) {
       setErrorMsg(mapFirebaseAuthError(err).message);
     } finally {
@@ -130,9 +140,14 @@ export const MandatorySecurityModal: React.FC<MandatorySecurityModalProps> = ({
 
       const loginIdentifierForPrf = auth.currentUser?.email || userEmail;
       if (loginIdentifierForPrf) {
+        const lookupId =
+          userEmail && !isBlindedAuthEmail(userEmail)
+            ? await deriveRecoveryLookupId(userEmail)
+            : undefined;
         await enrollPasskeyQuickLoginWithPrf({
           uid,
           email: loginIdentifierForPrf,
+          lookupId,
           displayName: userDisplayName || 'Utente Big',
           passkey: savedCred,
           password,
@@ -168,10 +183,10 @@ export const MandatorySecurityModal: React.FC<MandatorySecurityModalProps> = ({
         </div>
 
         <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-          Configura almeno un metodo di sicurezza
+          Scegli come vuoi che ti protegga
         </h3>
         <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-          Per proteggere il tuo account è obbligatorio attivare almeno una <strong>Passkey</strong> oppure una <strong>Domanda di recupero</strong> (puoi anche configurarle entrambe dalle impostazioni).
+          Per non lasciarti mai chiuso fuori, ti chiedo di attivare almeno una <strong>Passkey</strong> oppure una <strong>Domanda di recupero</strong> (puoi anche attivarle entrambe).
         </p>
       </div>
 
@@ -255,7 +270,23 @@ export const MandatorySecurityModal: React.FC<MandatorySecurityModalProps> = ({
               minLength={2}
               value={answer}
               onChange={e => setAnswer(e.target.value)}
-              placeholder="Inserisci una risposta che solo tu conosci"
+              placeholder="Una risposta che solo tu conosci"
+              className="w-full px-3 py-2.5 text-sm bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
+            />
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1 flex items-center gap-1">
+              <Lock className="w-3 h-3 text-[#0066FF] dark:text-[#7EB2FF]" />
+              <span>Conferma la tua password attuale <span className="text-[#C7353F]">*</span></span>
+            </label>
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              value={password}
+              onChange={e => setPassword(e.target.value)}
+              placeholder="Mi serve per attivare lo sblocco con domanda"
               className="w-full px-3 py-2.5 text-sm bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
             />
           </div>
