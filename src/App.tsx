@@ -147,7 +147,6 @@ export default function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<BigAuthModalMode>('login');
   const [isPasswordRecoveryFlowActive, setIsPasswordRecoveryFlowActive] = useState(false);
-  const [isPasswordRecoveryFlowActive, setIsPasswordRecoveryFlowActive] = useState(false);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState(false);
   const [isSecuritySheetOpen, setIsSecuritySheetOpen] = useState(false);
   const [isDevicesSheetOpen, setIsDevicesSheetOpen] = useState(false);

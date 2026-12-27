@@ -10,7 +10,6 @@ import {
   Fingerprint,
   HelpCircle,
   KeyRound,
-  Mail,
   Plus,
   Shield,
   Sparkles,
@@ -47,9 +46,7 @@ import {
   lookupBigAccountByEmail,
   RecoveryQuestionItem,
   RecoveryVaultLookupResult,
-  sendEmailRecoveryCode,
   unlockCredentialsWithRecoveryAnswers,
-  verifyEmailRecoveryCode,
 } from '../services/recoveryVaultService';
 
 export type BigAuthStep =
@@ -59,7 +56,6 @@ export type BigAuthStep =
   | 'recovery_choose'
   | 'recovery_passkey'
   | 'recovery_questions'
-  | 'recovery_email'
   | 'recovery_new_password'
   | 'recovery_done'
   | 'register_name'
@@ -142,8 +138,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
 
   // Stato recupero password (mantenuto SOLO in memoria React durante la sessione di reset)
   const [recoveryAnswers, setRecoveryAnswers] = useState<string[]>([]);
-  const [recoveryEmailCode, setRecoveryEmailCode] = useState('');
-  const [recoveryEmailSent, setRecoveryEmailSent] = useState(false);
   const [recoveryOldSecret, setRecoveryOldSecret] = useState<string | null>(null);
   const [recoverySavedAnswers, setRecoverySavedAnswers] = useState<string[] | undefined>(undefined);
   const [newResetPassword, setNewResetPassword] = useState('');
@@ -188,8 +182,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
     setRecoverySavedAnswers(undefined);
     setNewResetPassword('');
     setConfirmResetPassword('');
-    setRecoveryEmailCode('');
-    setRecoveryEmailSent(false);
     onRecoveryFlowChange?.(false);
   };
 
@@ -291,8 +283,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
 
   const handleOpenRecoveryChoose = async () => {
     setError('');
-    setRecoveryEmailSent(false);
-    setRecoveryEmailCode('');
     if (isValidEmailFormat(email) && !lookupResult) {
       setIsSubmitting(true);
       try {
@@ -370,54 +360,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
     } catch (err) {
       onRecoveryFlowChange?.(false);
       setError(mapFirebaseAuthError(err).message);
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleSendRecoveryEmailCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanEmail = email.trim();
-    if (!isValidEmailFormat(cleanEmail)) {
-      setError('Scrivi un indirizzo email valido dove inviarti il codice.');
-      return;
-    }
-    setEmail(cleanEmail);
-    setError('');
-    setIsSubmitting(true);
-    try {
-      await sendEmailRecoveryCode(cleanEmail);
-      setRecoveryEmailSent(true);
-      setRecoveryEmailCode('');
-    } catch (err) {
-      setRecoveryEmailSent(false);
-      setError(err instanceof Error ? err.message : 'Non riesco a inviarti il codice in questo momento.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleVerifyRecoveryEmailCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const code = recoveryEmailCode.trim();
-    if (!/^\d{6}$/.test(code)) {
-      setError('Inserisci il codice numerico di 6 cifre che ti ho mandato via email.');
-      return;
-    }
-    setError('');
-    setIsSubmitting(true);
-    onRecoveryFlowChange?.(true);
-    try {
-      const unlocked = await verifyEmailRecoveryCode(email.trim(), code);
-      await signInBigAccountWithFirebase(unlocked.authEmail, unlocked.secret);
-      setRecoveryOldSecret(unlocked.secret);
-      setRecoverySavedAnswers(undefined);
-      setNewResetPassword('');
-      setConfirmResetPassword('');
-      goTo('recovery_new_password', 1);
-    } catch (err) {
-      onRecoveryFlowChange?.(false);
-      setError(err instanceof Error ? err.message : 'Codice non valido o scaduto.');
     } finally {
       setIsSubmitting(false);
     }
@@ -993,31 +935,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
                   </div>
                   <ArrowRight className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF] shrink-0" />
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRecoveryEmailSent(false);
-                    setRecoveryEmailCode('');
-                    goTo('recovery_email', 1);
-                  }}
-                  className="w-full p-3.5 rounded-2xl big-tile-glass hover:border-[#0066FF]/45 dark:hover:border-[#7EB2FF]/45 flex items-center justify-between gap-3 text-left transition-all active:scale-[0.99]"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl bg-[#0066FF]/12 text-[#0066FF] dark:text-[#7EB2FF] flex items-center justify-center shrink-0">
-                      <Mail className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                        Recupera con Mail
-                      </p>
-                      <p className="text-[11px] text-slate-600 dark:text-[#A8B3C5]">
-                        Ti spedisco un codice di 6 cifre sulla tua email.
-                      </p>
-                    </div>
-                  </div>
-                  <ArrowRight className="w-4 h-4 text-[#0066FF] dark:text-[#7EB2FF] shrink-0" />
-                </button>
               </div>
             </div>
           )}
@@ -1050,7 +967,7 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
                     Nessuna passkey trovata qui
                   </p>
                   <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-                    Su questo dispositivo non ho passkey pronte per lo sblocco. Prova con la tua Domanda di recupero o via Mail!
+                    Su questo dispositivo non ho passkey pronte per lo sblocco. Prova con la tua Domanda di recupero!
                   </p>
                   <button
                     type="button"
@@ -1133,16 +1050,9 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
                     <button
                       type="button"
                       onClick={() => goTo('recovery_passkey', 1)}
-                      className="flex-1 min-h-[40px] rounded-xl bg-[#0066FF] text-white font-semibold text-xs"
+                      className="w-full min-h-[40px] rounded-xl bg-[#0066FF] text-white font-semibold text-xs"
                     >
-                      Usa Passkey
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => goTo('recovery_email', 1)}
-                      className="flex-1 min-h-[40px] rounded-xl bg-slate-900/[0.07] dark:bg-white/[0.1] text-slate-900 dark:text-white font-semibold text-xs"
-                    >
-                      Usa Mail
+                      Prova con la Passkey
                     </button>
                   </div>
                 </div>
@@ -1184,108 +1094,6 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
                   >
                     {isSubmitting ? 'Controllo le risposte...' : 'Verifica e cambia password'}
                   </button>
-                </form>
-              )}
-            </div>
-          )}
-
-          {/* ================= RECUPERO: EMAIL ================= */}
-          {step === 'recovery_email' && (
-            <div className="space-y-4">
-              <button
-                type="button"
-                onClick={() => goTo('recovery_choose', -1)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Scegli un altro modo</span>
-              </button>
-
-              <div className="space-y-1">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                  Recupera con Mail
-                </h2>
-                <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-                  {recoveryEmailSent
-                    ? `Ti ho mandato un codice di 6 cifre a ${maskEmail(email)}. Controlla anche nello spam se non lo vedi subito!`
-                    : 'Ti spedisco un codice usa e getta alla tua email di recupero. Appena lo inserisci cambiamo la password.'}
-                </p>
-              </div>
-
-              {!recoveryEmailSent ? (
-                <form onSubmit={handleSendRecoveryEmailCode} className="space-y-3.5">
-                  <div>
-                    <label
-                      htmlFor="recovery-mail-input"
-                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
-                    >
-                      La tua email di recupero
-                    </label>
-                    <input
-                      id="recovery-mail-input"
-                      type="email"
-                      required
-                      value={email}
-                      onChange={e => setEmail(e.target.value)}
-                      placeholder="nome@esempio.it"
-                      className="w-full px-3.5 py-2.5 text-sm bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-                    />
-                  </div>
-
-                  {renderErrorBox()}
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full min-h-[46px] bg-[#0066FF] hover:bg-blue-600 text-white font-semibold rounded-xl text-sm flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    <Mail className="w-4 h-4" />
-                    <span>{isSubmitting ? 'Spedisco il codice...' : 'Inviami il codice'}</span>
-                  </button>
-                </form>
-              ) : (
-                <form onSubmit={handleVerifyRecoveryEmailCode} className="space-y-3.5">
-                  <div>
-                    <label
-                      htmlFor="recovery-code-input"
-                      className="block text-xs font-semibold text-slate-800 dark:text-[#DCE4F2] mb-1"
-                    >
-                      Codice a 6 cifre
-                    </label>
-                    <input
-                      id="recovery-code-input"
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      autoFocus
-                      required
-                      value={recoveryEmailCode}
-                      onChange={e => setRecoveryEmailCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="123456"
-                      className="w-full px-3.5 py-3 text-center text-lg font-mono tracking-[0.35em] bg-white/85 dark:bg-white/[0.07] text-slate-900 dark:text-white border border-slate-900/15 dark:border-white/15 rounded-xl focus:outline-none focus:border-[#0066FF]"
-                    />
-                  </div>
-
-                  {renderErrorBox()}
-
-                  <button
-                    type="submit"
-                    disabled={isSubmitting}
-                    className="w-full min-h-[46px] bg-[#0066FF] hover:bg-blue-600 text-white font-semibold rounded-xl text-sm disabled:opacity-50"
-                  >
-                    {isSubmitting ? 'Controllo il codice...' : 'Conferma codice'}
-                  </button>
-
-                  <div className="text-center">
-                    <button
-                      type="button"
-                      disabled={isSubmitting}
-                      onClick={() => setRecoveryEmailSent(false)}
-                      className="text-xs font-medium text-[#0066FF] dark:text-[#7EB2FF] hover:underline"
-                    >
-                      Non arrivato? Mandamelo di nuovo
-                    </button>
-                  </div>
                 </form>
               )}
             </div>
@@ -1519,7 +1327,7 @@ export const BigAuthFlow: React.FC<BigAuthFlowProps> = ({
                   Qual è la tua email, {firstName.trim() || 'amico'}?
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-[#A8B3C5] leading-relaxed">
-                  Mi serve per riconoscerti e darti una mano se un giorno ti dimentichi la password. Resta chiusa a chiave: niente newsletter o spam alle tre di notte, promesso!
+                  Mi serve come indirizzo unico per riconoscerti quando accedi e per passarla alle app Big che autorizzi tu. Resta chiusa a chiave: niente email indesiderate o spam, promesso!
                 </p>
               </div>
 
