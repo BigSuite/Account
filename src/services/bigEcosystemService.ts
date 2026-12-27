@@ -11,14 +11,51 @@ import {
   where,
 } from 'firebase/firestore';
 import { auth, db, getOrCreateLocalDeviceId, handleFirestoreError, OperationType } from '../firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   BigConnectAuthRequest,
+  BigConnectLogoutRequest,
   BigConnectScope,
   BigEcosystemApp,
   DeviceSession,
   ProductGrant,
   UserProfile,
 } from '../types/account';
+
+export function buildConnectSessionCheckUrl(sessionId: string): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    firebaseConfig.projectId
+  )}/databases/${encodeURIComponent(
+    firebaseConfig.firestoreDatabaseId
+  )}/documents/connect_sessions/${encodeURIComponent(sessionId)}`;
+}
+
+export function isValidConnectSessionId(value: string | undefined | null): value is string {
+  return typeof value === 'string' && /^bs_[0-9a-f]{32}$/.test(value);
+}
+
+export function isValidSafeDeviceId(value: string | undefined | null): value is string {
+  return typeof value === 'string' && /^[a-zA-Z0-9_\-]{4,128}$/.test(value);
+}
+
+export function getActiveAuthorizedDevicesForProduct(
+  product: ProductGrant,
+  sessions: DeviceSession[]
+): DeviceSession[] {
+  if (product.isPlannedOnly) return [];
+  const globalStatus = product.globalStatus ?? product.status;
+  if (globalStatus === 'revoked') return [];
+  const revoked = product.revokedDeviceIds ?? [];
+  const authorized = product.authorizedDeviceIds;
+  return sessions.filter(s => {
+    if (s.sessionStatus !== 'active') return false;
+    if (revoked.includes(s.id)) return false;
+    if (Array.isArray(authorized)) {
+      return authorized.includes(s.id);
+    }
+    return true;
+  });
+}
 
 export function isProductConnectedOnAnyDevice(
   product: ProductGrant,
@@ -28,10 +65,13 @@ export function isProductConnectedOnAnyDevice(
   const globalStatus = product.globalStatus ?? product.status;
   if (globalStatus === 'revoked') return false;
   if (sessions.length === 0) {
+    if (Array.isArray(product.authorizedDeviceIds)) {
+      const revoked = product.revokedDeviceIds ?? [];
+      return product.authorizedDeviceIds.some(id => !revoked.includes(id));
+    }
     return product.status === 'authorized';
   }
-  const revoked = product.revokedDeviceIds ?? [];
-  return sessions.some(s => s.sessionStatus === 'active' && !revoked.includes(s.id));
+  return getActiveAuthorizedDevicesForProduct(product, sessions).length > 0;
 }
 
 export function sanitizeClientId(input: string): string {
@@ -124,9 +164,7 @@ export function doesRedirectMatchApp(redirectUri: string, registeredApp: BigEcos
   }
 }
 
-export function parseBigAuthUrlParams(): BigConnectAuthRequest | null {
-  if (typeof window === 'undefined') return null;
-
+function extractBigUrlParams(): (key: string) => string {
   const searchParams = new URLSearchParams(window.location.search);
   const hashQueryIndex = window.location.hash.indexOf('?');
   const hashParams =
@@ -153,11 +191,20 @@ export function parseBigAuthUrlParams(): BigConnectAuthRequest | null {
     }
   }
 
-  const getParam = (key: string) =>
+  return (key: string) =>
     searchParams.get(key) || hashParams.get(key) || pathParams.get(key) || '';
+}
 
+export function parseBigAuthUrlParams(): BigConnectAuthRequest | null {
+  if (typeof window === 'undefined') return null;
+
+  const getParam = extractBigUrlParams();
   const mode = getParam('big_auth') || getParam('action');
   const clientId = getParam('client_id');
+
+  if (mode === 'logout') {
+    return null;
+  }
 
   if (mode !== 'authorize' && !clientId) {
     return null;
@@ -184,6 +231,31 @@ export function parseBigAuthUrlParams(): BigConnectAuthRequest | null {
     scopes,
     state: rawState.slice(0, 128),
     displayMode,
+  };
+}
+
+export function parseBigLogoutUrlParams(): BigConnectLogoutRequest | null {
+  if (typeof window === 'undefined') return null;
+
+  const getParam = extractBigUrlParams();
+  const mode = getParam('big_auth') || getParam('action');
+  const clientId = sanitizeClientId(getParam('client_id'));
+
+  if (mode !== 'logout' || !clientId) {
+    return null;
+  }
+
+  const rawDeviceId = getParam('device_id').trim();
+  const rawSessionId = getParam('session_id').trim();
+  const rawRedirect = getParam('redirect_uri');
+  const rawState = getParam('state') || 'big_logout_default';
+
+  return {
+    clientId,
+    redirectUri: rawRedirect,
+    ...(isValidSafeDeviceId(rawDeviceId) ? { deviceId: rawDeviceId } : {}),
+    ...(isValidConnectSessionId(rawSessionId) ? { sessionId: rawSessionId } : {}),
+    state: rawState.slice(0, 128),
   };
 }
 
@@ -650,13 +722,72 @@ export async function resolveAppForAuthorization(clientId: string): Promise<BigE
   return null;
 }
 
+export async function revokeConnectSessionsInFirestore(
+  uid: string,
+  filter: { clientId?: string; deviceId?: string; sessionId?: string }
+): Promise<void> {
+  const cleanClientId = filter.clientId ? sanitizeClientId(filter.clientId) : undefined;
+  const cleanDeviceId = isValidSafeDeviceId(filter.deviceId) ? filter.deviceId : undefined;
+  const cleanSessionId = isValidConnectSessionId(filter.sessionId) ? filter.sessionId : undefined;
+
+  const updatedIds = new Set<string>();
+
+  if (cleanSessionId) {
+    try {
+      const sRef = doc(db, 'connect_sessions', cleanSessionId);
+      const sSnap = await getDoc(sRef);
+      if (sSnap.exists()) {
+        const d = sSnap.data();
+        if (d.ownerId === uid && d.status !== 'revoked') {
+          await updateDoc(sRef, {
+            status: 'revoked',
+            updatedAt: serverTimestamp(),
+          });
+          updatedIds.add(cleanSessionId);
+        }
+      }
+    } catch {
+      // ignore if session doc doesn't exist or already removed
+    }
+  }
+
+  if (!cleanClientId && !cleanDeviceId) return;
+
+  try {
+    const q = query(collection(db, 'connect_sessions'), where('ownerId', '==', uid));
+    const snap = await getDocs(q);
+    for (const docSnap of snap.docs) {
+      if (updatedIds.has(docSnap.id)) continue;
+      const d = docSnap.data();
+      if (d.status === 'revoked') continue;
+      if (cleanClientId && d.clientId !== cleanClientId) continue;
+      if (cleanDeviceId && d.deviceId !== cleanDeviceId) continue;
+      await updateDoc(docSnap.ref, {
+        status: 'revoked',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch {
+    // Non-blocking fallback so main product/device update still completes
+  }
+}
+
+export interface GrantedConnectSession {
+  deviceId: string;
+  sessionId: string;
+  checkUrl: string;
+}
+
 export async function grantAppAccessInFirestore(
   uid: string,
   app: BigEcosystemApp
-): Promise<void> {
-  const docId = `app-${sanitizeClientId(app.clientId)}`.slice(0, 128);
+): Promise<GrantedConnectSession> {
+  const cleanClientId = sanitizeClientId(app.clientId).slice(0, 64);
+  const docId = `app-${cleanClientId}`.slice(0, 128);
   const path = `users/${uid}/products/${docId}`;
   const currentDeviceId = getOrCreateLocalDeviceId();
+  const sessionId = `bs_${randomHex(16)}`;
+
   try {
     const ref = doc(db, 'users', uid, 'products', docId);
     const snap = await getDoc(ref);
@@ -665,23 +796,24 @@ export async function grantAppAccessInFirestore(
       const existingRevoked = Array.isArray(data.revokedDeviceIds)
         ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
         : [];
-      let nextRevoked = existingRevoked.filter((id: string) => id !== currentDeviceId);
-      if (data.status === 'revoked') {
-        const devicesSnap = await getDocs(
-          query(collection(db, 'users', uid, 'devices'), where('ownerId', '==', uid))
-        ).catch(() => null);
-        if (devicesSnap) {
-          const otherDeviceIds = devicesSnap.docs
-            .map(d => d.id)
-            .filter(id => id !== currentDeviceId);
-          nextRevoked = Array.from(new Set([...nextRevoked, ...otherDeviceIds]));
-        }
-      }
+      const existingAuthorized = Array.isArray(data.authorizedDeviceIds)
+        ? data.authorizedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+
+      const nextRevoked = existingRevoked.filter((id: string) => id !== currentDeviceId);
+      const nextAuthorized = Array.from(
+        new Set([
+          ...existingAuthorized.filter((id: string) => id !== currentDeviceId).slice(-49),
+          currentDeviceId,
+        ])
+      );
+
       await updateDoc(ref, {
         name: app.name.slice(0, 60),
         iconType: app.iconType || 'custom',
         ...(app.logoUrl ? { logoUrl: app.logoUrl.slice(0, 65536) } : {}),
         status: 'authorized',
+        authorizedDeviceIds: nextAuthorized.slice(0, 50),
         revokedDeviceIds: nextRevoked.slice(0, 50),
         authorizedAt: new Date().toISOString(),
         updatedAt: serverTimestamp(),
@@ -689,18 +821,125 @@ export async function grantAppAccessInFirestore(
     } else {
       await setDoc(ref, {
         ownerId: uid,
-        clientId: sanitizeClientId(app.clientId).slice(0, 64),
+        clientId: cleanClientId,
         name: app.name.slice(0, 60),
         iconType: app.iconType || 'custom',
         ...(app.logoUrl ? { logoUrl: app.logoUrl.slice(0, 65536) } : {}),
         status: 'authorized',
+        authorizedDeviceIds: [currentDeviceId],
         revokedDeviceIds: [],
         authorizedAt: new Date().toISOString(),
         updatedAt: serverTimestamp(),
       });
     }
+
+    // Revoca eventuali sessioni precedenti sullo stesso dispositivo/app, poi crea il nuovo token di sessione
+    await revokeConnectSessionsInFirestore(uid, {
+      clientId: cleanClientId,
+      deviceId: currentDeviceId,
+    });
+
+    await setDoc(doc(db, 'connect_sessions', sessionId), {
+      sessionId,
+      ownerId: uid,
+      clientId: cleanClientId,
+      deviceId: currentDeviceId,
+      status: 'active',
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      deviceId: currentDeviceId,
+      sessionId,
+      checkUrl: buildConnectSessionCheckUrl(sessionId),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function revokeAppSessionInFirestore(
+  uid: string,
+  clientId: string,
+  options: { deviceId?: string; sessionId?: string } = {}
+): Promise<{ deviceId: string }> {
+  const cleanClientId = sanitizeClientId(clientId).slice(0, 64);
+  const docId = `app-${cleanClientId}`.slice(0, 128);
+  const path = `users/${uid}/products/${docId}`;
+
+  let targetDeviceId = isValidSafeDeviceId(options.deviceId) ? options.deviceId : '';
+  if (!targetDeviceId && isValidConnectSessionId(options.sessionId)) {
+    try {
+      const sSnap = await getDoc(doc(db, 'connect_sessions', options.sessionId));
+      if (sSnap.exists()) {
+        const d = sSnap.data();
+        if (
+          d.ownerId === uid &&
+          d.clientId === cleanClientId &&
+          isValidSafeDeviceId(String(d.deviceId || ''))
+        ) {
+          targetDeviceId = String(d.deviceId);
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  if (!targetDeviceId) {
+    targetDeviceId = getOrCreateLocalDeviceId();
+  }
+
+  try {
+    await revokeConnectSessionsInFirestore(uid, {
+      clientId: cleanClientId,
+      deviceId: targetDeviceId,
+      sessionId: options.sessionId,
+    });
+
+    const prodRef = doc(db, 'users', uid, 'products', docId);
+    const snap = await getDoc(prodRef);
+    if (snap.exists()) {
+      const data = snap.data();
+      const existingRevoked = Array.isArray(data.revokedDeviceIds)
+        ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const hasExplicitAuthorized = Array.isArray(data.authorizedDeviceIds);
+      const existingAuthorized = hasExplicitAuthorized
+        ? data.authorizedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+
+      let nextAuthorized: string[];
+      if (hasExplicitAuthorized) {
+        nextAuthorized = existingAuthorized.filter((id: string) => id !== targetDeviceId);
+      } else {
+        const devicesSnap = await getDocs(
+          query(collection(db, 'users', uid, 'devices'), where('ownerId', '==', uid))
+        ).catch(() => null);
+        nextAuthorized = devicesSnap
+          ? devicesSnap.docs
+              .filter(d => d.data().sessionStatus !== 'revoked')
+              .map(d => d.id)
+              .filter(id => id !== targetDeviceId && !existingRevoked.includes(id))
+          : [];
+      }
+
+      const nextRevoked = Array.from(
+        new Set([...existingRevoked.filter((id: string) => id !== targetDeviceId).slice(-49), targetDeviceId])
+      );
+      const nextStatus: 'authorized' | 'revoked' =
+        nextAuthorized.length === 0 ? 'revoked' : data.status === 'revoked' ? 'revoked' : 'authorized';
+
+      await updateDoc(prodRef, {
+        status: nextStatus,
+        authorizedDeviceIds: nextAuthorized.slice(0, 50),
+        revokedDeviceIds: nextRevoked.slice(0, 50),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return { deviceId: targetDeviceId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -712,6 +951,9 @@ export interface BigConnectPayload {
   big_client: string;
   big_scope: string;
   big_granted_at: string;
+  big_device_id?: string;
+  big_session_id?: string;
+  big_check_url?: string;
   state: string;
 }
 
@@ -719,7 +961,8 @@ export function buildBigConnectPayload(
   user: UserProfile,
   app: BigEcosystemApp,
   approvedScopes: BigConnectScope[],
-  state: string
+  state: string,
+  grantedSession?: GrantedConnectSession
 ): BigConnectPayload {
   const payload: BigConnectPayload = {
     type: 'BIG_ACCOUNT_AUTH_SUCCESS',
@@ -733,6 +976,11 @@ export function buildBigConnectPayload(
   if (approvedScopes.includes('email')) {
     payload.big_email = user.email;
   }
+  if (grantedSession) {
+    payload.big_device_id = grantedSession.deviceId;
+    payload.big_session_id = grantedSession.sessionId;
+    payload.big_check_url = grantedSession.checkUrl;
+  }
   return payload;
 }
 
@@ -745,6 +993,9 @@ export function buildBigConnectCallbackUrl(redirectUri: string, payload: BigConn
   hashParams.set('big_client', payload.big_client);
   hashParams.set('big_scope', payload.big_scope);
   hashParams.set('big_granted_at', payload.big_granted_at);
+  if (payload.big_device_id) hashParams.set('big_device_id', payload.big_device_id);
+  if (payload.big_session_id) hashParams.set('big_session_id', payload.big_session_id);
+  if (payload.big_check_url) hashParams.set('big_check_url', payload.big_check_url);
   hashParams.set('state', payload.state);
   url.hash = hashParams.toString();
   return url.toString();
@@ -812,10 +1063,38 @@ export function buildStandardIntegrationSnippets(
       uid: params.get("big_uid"),
       name: params.get("big_name"),
       email: params.get("big_email"),
+      deviceId: params.get("big_device_id"),
+      sessionId: params.get("big_session_id"),
+      checkUrl: params.get("big_check_url"),
     };
-    console.log("Connesso con Big Account:", bigUser);
+    localStorage.setItem("big_session", JSON.stringify(bigUser));
     history.replaceState(null, "", window.location.pathname + window.location.search);
   })();
+
+  // 3. Controllo revoca da Big Account all'apertura della pagina
+  async function checkBigSessionActive() {
+    const saved = JSON.parse(localStorage.getItem("big_session") || "null");
+    if (!saved?.checkUrl) return true;
+    const res = await fetch(saved.checkUrl, { cache: "no-store" });
+    if (res.status === 404) { localStorage.removeItem("big_session"); return false; }
+    const data = await res.json();
+    const active = data?.fields?.status?.stringValue === "active";
+    if (!active) localStorage.removeItem("big_session");
+    return active;
+  }
+
+  // 4. Logout sincronizzato con Big Account
+  function bigLogout() {
+    const saved = JSON.parse(localStorage.getItem("big_session") || "null");
+    localStorage.removeItem("big_session");
+    const url = new URL(BIG_ACCOUNT_URL);
+    url.searchParams.set("big_auth", "logout");
+    url.searchParams.set("client_id", CLIENT_ID);
+    if (saved?.deviceId) url.searchParams.set("device_id", saved.deviceId);
+    if (saved?.sessionId) url.searchParams.set("session_id", saved.sessionId);
+    url.searchParams.set("redirect_uri", REDIRECT_URI);
+    window.location.assign(url.toString());
+  }
 </script>`;
 
   const reactSnippet = `// Funzione riutilizzabile per qualsiasi sito web (GitHub Pages o altri domini)
@@ -843,10 +1122,32 @@ export function consumeBigConnectCallback() {
     uid: params.get('big_uid')!,
     name: params.get('big_name') || 'Utente Big',
     email: params.get('big_email') || undefined,
+    deviceId: params.get('big_device_id') || undefined,
+    sessionId: params.get('big_session_id') || undefined,
+    checkUrl: params.get('big_check_url') || undefined,
   };
   sessionStorage.removeItem('big_oauth_state');
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
   return user;
+}
+
+export async function isBigSessionStillActive(checkUrl?: string): Promise<boolean> {
+  if (!checkUrl) return true;
+  const res = await fetch(checkUrl, { cache: 'no-store' });
+  if (res.status === 404) return false;
+  if (!res.ok) return true;
+  const data = await res.json();
+  return data?.fields?.status?.stringValue === 'active';
+}
+
+export function startBigConnectLogout(deviceId?: string, sessionId?: string) {
+  const url = new URL('${cleanBaseWithSlash}');
+  url.searchParams.set('big_auth', 'logout');
+  url.searchParams.set('client_id', '${app.clientId}');
+  if (deviceId) url.searchParams.set('device_id', deviceId);
+  if (sessionId) url.searchParams.set('session_id', sessionId);
+  url.searchParams.set('redirect_uri', '${app.redirectUri}');
+  window.location.assign(url.toString());
 }`;
 
   const androidSnippet = `// 1. AndroidManifest.xml (dentro <activity android:name=".MainActivity" ...>)
@@ -870,16 +1171,41 @@ val authUri = android.net.Uri.parse("${cleanBaseWithSlash}").buildUpon()
     .build()
 startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, authUri))
 
-// 3. Kotlin — Lettura ritorno nell'Activity (onNewIntent / onCreate)
+// 3. Kotlin — Salvataggio ritorno nell'Activity (salva anche deviceId, sessionId e checkUrl!)
 intent?.data?.fragment?.let { fragment ->
     val params = android.net.Uri.parse("http://big.local/?$fragment")
     val expectedState = prefs.getString("big_oauth_state", null)
     if (expectedState == null || params.getQueryParameter("state") == expectedState) {
-        val bigUid = params.getQueryParameter("big_uid")
-        val bigName = params.getQueryParameter("big_name")
-        val bigEmail = params.getQueryParameter("big_email")
+        prefs.edit()
+            .putString("big_uid", params.getQueryParameter("big_uid"))
+            .putString("big_name", params.getQueryParameter("big_name"))
+            .putString("big_email", params.getQueryParameter("big_email"))
+            .putString("big_device_id", params.getQueryParameter("big_device_id"))
+            .putString("big_session_id", params.getQueryParameter("big_session_id"))
+            .putString("big_check_url", params.getQueryParameter("big_check_url"))
+            .apply()
     }
-}`;
+}
+
+// 4. Kotlin — Controllo revoca all'apertura / onResume()
+val checkUrl = prefs.getString("big_check_url", null)
+// Esegui GET HTTPS su checkUrl (in coroutine/background):
+// - Se HTTP 404 oppure JSON fields.status.stringValue != "active" -> cancella prefs e torna al login!
+
+// 5. Kotlin — Quando l'utente clicca "Esci" dentro l'app
+val deviceId = prefs.getString("big_device_id", null)
+val sessionId = prefs.getString("big_session_id", null)
+prefs.edit().clear().apply()
+val logoutUri = android.net.Uri.parse("${cleanBaseWithSlash}").buildUpon()
+    .appendQueryParameter("big_auth", "logout")
+    .appendQueryParameter("client_id", "${app.clientId}")
+    .apply {
+        if (!deviceId.isNullOrBlank()) appendQueryParameter("device_id", deviceId)
+        if (!sessionId.isNullOrBlank()) appendQueryParameter("session_id", sessionId)
+    }
+    .appendQueryParameter("redirect_uri", "${app.redirectUri}")
+    .build()
+startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, logoutUri))`;
 
   return { authorizeUrlTemplate, htmlSnippet, reactSnippet, androidSnippet };
 }

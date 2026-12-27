@@ -135,6 +135,10 @@
           "type": "string",
           "maxLength": 64
         },
+        "authorizedDeviceIds": {
+          "type": "array",
+          "maxLength": 50
+        },
         "revokedDeviceIds": {
           "type": "array",
           "maxLength": 50
@@ -474,6 +478,47 @@
         }
       },
       "required": ["lookupId", "ownerId", "vaultVersion", "hintSalt", "hintIv", "hintCiphertext", "hasPasskey", "questionsCount", "updatedAt"]
+    },
+    "ConnectSession": {
+      "title": "ConnectSession",
+      "description": "Zero-PII per-device Big Connect session status token enabling connected apps to check revocation by exact unguessable sessionId.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 35,
+          "maxLength": 35,
+          "pattern": "^bs_[0-9a-f]{32}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deviceId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "revoked"],
+          "maxLength": 20
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sessionId", "ownerId", "clientId", "deviceId", "status", "updatedAt"]
     }
   },
   "firestore": {
@@ -516,6 +561,10 @@
     "/recovery_vault/{lookupId}": {
       "schema": { "$ref": "#/entities/RecoveryVault" },
       "description": "Zero-knowledge encrypted recovery envelope accessible only by exact PBKDF2 lookupId (never listable)."
+    },
+    "/connect_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ConnectSession" },
+      "description": "Zero-PII per-device Big Connect session status document readable by exact opaque sessionId for instant revocation checks and listable/writable only by ownerId."
     }
   }
 }

@@ -111,11 +111,17 @@ export const BigAuthorizeScreen: React.FC<BigAuthorizeScreenProps> = ({
       if (!targetUid) {
         throw new Error('Sessione Big Account non pronta. Riprova tra un istante.');
       }
-      await grantAppAccessInFirestore(targetUid, resolvedApp);
+      const grantedSession = await grantAppAccessInFirestore(targetUid, resolvedApp);
       const scopesToEmit: BigConnectScope[] = approvedScopes.includes('openid')
         ? approvedScopes
         : ['openid', ...approvedScopes];
-      const payload = buildBigConnectPayload(user, resolvedApp, scopesToEmit, request.state);
+      const payload = buildBigConnectPayload(
+        user,
+        resolvedApp,
+        scopesToEmit,
+        request.state,
+        grantedSession
+      );
 
       if (request.displayMode === 'popup' && window.opener) {
         const parsedTarget = new URL(effectiveRedirectUri);

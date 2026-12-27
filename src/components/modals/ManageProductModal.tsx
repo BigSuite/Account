@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { X, CheckCircle2, AlertCircle, Smartphone, Globe, Edit2, Check } from 'lucide-react';
 import { DeviceSession, ProductGrant } from '../../types/account';
+import { getActiveAuthorizedDevicesForProduct } from '../../services/bigEcosystemService';
 import { GenericProductIllust } from '../BigIllustrations';
 import { MorphingDialog } from './MorphingDialog';
 
@@ -47,15 +48,11 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
 
   const globalStatus = product?.globalStatus ?? product?.status ?? 'authorized';
   const isGloballyRevoked = globalStatus === 'revoked';
-  const revokedDeviceIds = product?.revokedDeviceIds ?? [];
-  const currentDevice = sessions.find(s => s.isCurrentDevice);
-  const isDisabledOnCurrent = currentDevice ? revokedDeviceIds.includes(currentDevice.id) : false;
-  const activeCount = isGloballyRevoked
-    ? 0
-    : sessions.filter(s => !revokedDeviceIds.includes(s.id)).length;
-  const disabledCount = sessions.length - activeCount;
-  const isAllDevicesDisabled = sessions.length > 0 && activeCount === 0;
-  const isDisabledEverywhere = isGloballyRevoked || isAllDevicesDisabled;
+  const activeDevices = product ? getActiveAuthorizedDevicesForProduct(product, sessions) : [];
+  const activeCount = activeDevices.length;
+  const isCurrentActiveOnApp = activeDevices.some(s => s.isCurrentDevice);
+  const isLegacyUnscoped = Boolean(product && !Array.isArray(product.authorizedDeviceIds));
+  const isDisabledEverywhere = isGloballyRevoked || activeCount === 0;
 
   const morphId = product ? `morph-product-${product.id}` : undefined;
 
@@ -131,12 +128,12 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
           <div className="my-4 space-y-4">
             <div
               className={`p-3.5 rounded-2xl flex items-center gap-3 border ${
-                !isDisabledEverywhere && !isDisabledOnCurrent
+                !isDisabledEverywhere
                   ? 'bg-emerald-500/12 text-slate-900 dark:text-white border-emerald-500/25'
                   : 'bg-red-500/12 text-slate-900 dark:text-white border-red-500/25'
               }`}
             >
-              {!isDisabledEverywhere && !isDisabledOnCurrent ? (
+              {!isDisabledEverywhere ? (
                 <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : (
                 <AlertCircle className="w-5 h-5 text-[#C7353F] dark:text-red-400 shrink-0" />
@@ -144,22 +141,26 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
               <div className="min-w-0">
                 <p className="font-bold text-sm">
                   {isDisabledEverywhere
-                    ? 'Accesso disabilitato ovunque'
-                    : isDisabledOnCurrent
-                    ? 'Disabilitato su questo dispositivo'
-                    : disabledCount > 0
-                    ? `Accesso attivo (${disabledCount} ${disabledCount === 1 ? 'dispositivo disabilitato' : 'dispositivi disabilitati'})`
-                    : 'Accesso attivo e funzionante'}
+                    ? 'Nessuna sessione attiva'
+                    : activeCount === 1
+                    ? 'Attivo su 1 dispositivo'
+                    : `Attivo su ${activeCount} dispositivi`}
                 </p>
                 <p className="text-xs text-slate-600 dark:text-[#B8C2D1] mt-0.5 leading-relaxed">
                   {isDisabledEverywhere
-                    ? `${product.name} è disabilitato su tutti i dispositivi e non apparirà sulla dashboard finché non accedi di nuovo da ${product.name}.`
-                    : isDisabledOnCurrent
-                    ? `La sessione di ${product.name} è disabilitata su questo dispositivo, ma rimane attiva sugli altri abilitati.`
-                    : `Puoi usare ${product.name} con un clic o gestire sotto la sessione dei singoli dispositivi.`}
+                    ? `${product.name} non risulta attivo su alcun dispositivo e verrà rimosso dalla dashboard finché non accedi di nuovo dall’app.`
+                    : isCurrentActiveOnApp
+                    ? `Qui sotto trovi solo i dispositivi in cui hai una sessione aperta su ${product.name}.`
+                    : `Qui sotto vedi solo i dispositivi in cui ${product.name} risulta connesso (questo dispositivo non ha la sessione attiva).`}
                 </p>
               </div>
             </div>
+
+            {isLegacyUnscoped && activeCount > 0 && (
+              <div className="p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/25 text-[11.5px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                Collegamento creato prima dell’aggiornamento: se vedi un dispositivo su cui non usi {product.name}, clicca <strong>Disabilita</strong> oppure rifai l’accesso una volta dall’app per aggiornare la lista automatica.
+              </div>
+            )}
 
             {actionError && (
               <div className="p-2.5 rounded-xl bg-red-500/12 border border-red-500/25 text-xs text-[#C7353F] dark:text-red-300">
@@ -170,23 +171,21 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  Dispositivi con accesso all’account ({sessions.length})
+                  Dispositivi con sessione attiva ({activeDevices.length})
                 </p>
                 <span className="text-[11px] text-slate-500 dark:text-[#9AA5B7]">
                   Solo per {product.name}
                 </span>
               </div>
 
-              {sessions.length === 0 ? (
+              {activeDevices.length === 0 ? (
                 <div className="p-3.5 rounded-2xl bg-slate-900/[0.04] dark:bg-white/[0.05] border border-slate-900/[0.06] dark:border-white/[0.08] text-xs text-slate-600 dark:text-[#A8B3C5] text-center">
-                  Nessun dispositivo registrato al momento.
+                  Nessun dispositivo ha una sessione attiva su {product.name}.
                 </div>
               ) : (
                 <div className="space-y-2 max-h-[34vh] overflow-y-auto pr-0.5">
-                  {sessions.map(session => {
+                  {activeDevices.map(session => {
                     const isEditing = editingDeviceId === session.id;
-                    const isDeviceDisabled =
-                      isGloballyRevoked || revokedDeviceIds.includes(session.id);
                     const isBusyToggle = togglingDeviceId === session.id;
 
                     return (
@@ -260,14 +259,8 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
                                   ? `Questo dispositivo · ${session.operatingSystem}`
                                   : `${session.operatingSystem} · ${session.browser}`}
                               </span>
-                              <span
-                                className={`font-semibold ${
-                                  isDeviceDisabled
-                                    ? 'text-[#C7353F] dark:text-red-300'
-                                    : 'text-emerald-700 dark:text-emerald-400'
-                                }`}
-                              >
-                                {isDeviceDisabled ? 'Sessione disabilitata' : 'Sessione attiva'}
+                              <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                Sessione attiva
                               </span>
                             </div>
                           </div>
@@ -276,23 +269,11 @@ export const ManageProductModal: React.FC<ManageProductModalProps> = ({
                         <button
                           type="button"
                           disabled={isBusyToggle}
-                          onClick={() => handleToggleDevice(session.id, !isDeviceDisabled)}
-                          title={
-                            isDeviceDisabled
-                              ? `Riattiva ${product.name} su questo dispositivo`
-                              : `Disabilita ${product.name} su questo dispositivo`
-                          }
-                          className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors disabled:opacity-45 ${
-                            isDeviceDisabled
-                              ? 'bg-[#0066FF]/12 hover:bg-[#0066FF]/20 text-[#0066FF] dark:text-[#7EB2FF]'
-                              : 'bg-slate-900/[0.07] hover:bg-red-500/15 dark:bg-white/[0.08] dark:hover:bg-red-500/20 text-slate-700 hover:text-red-600 dark:text-[#DCE4F2] dark:hover:text-red-300'
-                          }`}
+                          onClick={() => handleToggleDevice(session.id, true)}
+                          title={`Disabilita ${product.name} su questo dispositivo`}
+                          className="min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors disabled:opacity-45 bg-slate-900/[0.07] hover:bg-red-500/15 dark:bg-white/[0.08] dark:hover:bg-red-500/20 text-slate-700 hover:text-red-600 dark:text-[#DCE4F2] dark:hover:text-red-300"
                         >
-                          {isBusyToggle
-                            ? '...'
-                            : isDeviceDisabled
-                            ? 'Riattiva'
-                            : 'Disabilita'}
+                          {isBusyToggle ? '...' : 'Disabilita'}
                         </button>
                       </div>
                     );

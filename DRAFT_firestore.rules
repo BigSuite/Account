@@ -98,7 +98,7 @@ service cloud.firestore {
 
     function isValidProductGrant(data, userId) {
       return data.keys().hasAll(['ownerId', 'clientId', 'name', 'iconType', 'status', 'updatedAt']) &&
-        data.keys().hasOnly(['ownerId', 'clientId', 'name', 'iconType', 'status', 'logoUrl', 'authorizedAt', 'revokedDeviceIds', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'clientId', 'name', 'iconType', 'status', 'logoUrl', 'authorizedAt', 'authorizedDeviceIds', 'revokedDeviceIds', 'updatedAt']) &&
         data.ownerId is string && data.ownerId == userId && data.ownerId.size() <= 128 &&
         data.clientId is string && data.clientId.size() >= 2 && data.clientId.size() <= 64 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
@@ -106,6 +106,7 @@ service cloud.firestore {
         data.status in ['authorized', 'revoked'] &&
         (!('logoUrl' in data) || isValidLogoUrl(data.logoUrl)) &&
         (!('authorizedAt' in data) || (data.authorizedAt is string && data.authorizedAt.size() <= 64)) &&
+        (!('authorizedDeviceIds' in data) || (data.authorizedDeviceIds is list && data.authorizedDeviceIds.size() <= 50 && (data.authorizedDeviceIds.size() == 0 || (data.authorizedDeviceIds[0] is string && data.authorizedDeviceIds[0].size() <= 128)))) &&
         (!('revokedDeviceIds' in data) || (data.revokedDeviceIds is list && data.revokedDeviceIds.size() <= 50 && (data.revokedDeviceIds.size() == 0 || (data.revokedDeviceIds[0] is string && data.revokedDeviceIds[0].size() <= 128)))) &&
         data.updatedAt is timestamp;
     }
@@ -207,6 +208,17 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidConnectSession(data, sessionId) {
+      return data.keys().hasAll(['sessionId', 'ownerId', 'clientId', 'deviceId', 'status', 'updatedAt']) &&
+        data.keys().hasOnly(['sessionId', 'ownerId', 'clientId', 'deviceId', 'status', 'updatedAt']) &&
+        data.sessionId is string && data.sessionId == sessionId && data.sessionId.size() == 35 && data.sessionId.matches('^bs_[0-9a-f]{32}$') &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.clientId is string && data.clientId.size() >= 2 && data.clientId.size() <= 64 && data.clientId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.deviceId is string && data.deviceId.size() >= 4 && data.deviceId.size() <= 128 && data.deviceId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.status in ['active', 'revoked'] &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection Rules
     // -------------------------------------------------------------------------
@@ -287,7 +299,7 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().clientId == existing().clientId &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconType', 'logoUrl', 'status', 'authorizedAt', 'revokedDeviceIds', 'updatedAt']);
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconType', 'logoUrl', 'status', 'authorizedAt', 'authorizedDeviceIds', 'revokedDeviceIds', 'updatedAt']);
 
         allow delete: if isValidId(userId) && isValidId(productId) && isOwner(userId);
       }
@@ -469,6 +481,33 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() &&
         isValidId(lookupId) &&
+        existing().ownerId == request.auth.uid;
+    }
+
+    // 11. Zero-PII Big Connect Per-Device Session Tokens (/connect_sessions/{sessionId})
+    // Readable only by exact unguessable 128-bit random sessionId so connected apps can verify revocation on open/resume.
+    match /connect_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && sessionId.matches('^bs_[0-9a-f]{32}$');
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+        isValidId(sessionId) &&
+        isValidConnectSession(incoming(), sessionId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(sessionId) &&
+        existing().ownerId == request.auth.uid &&
+        isValidConnectSession(incoming(), sessionId) &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().clientId == existing().clientId &&
+        incoming().deviceId == existing().deviceId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+        isValidId(sessionId) &&
         existing().ownerId == request.auth.uid;
     }
   }

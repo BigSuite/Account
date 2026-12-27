@@ -36,6 +36,7 @@ import {
   handleSnapshotFirestoreError,
   OperationType,
 } from '../firebase';
+import { revokeConnectSessionsInFirestore } from './bigEcosystemService';
 import {
   DeletionSchedule,
   DeviceSession,
@@ -1272,10 +1273,16 @@ export function subscribeToCloudAccount(
         .filter(docSnap => !LEGACY_FAKE_PRODUCT_IDS.has(docSnap.id))
         .map(docSnap => {
           const d = docSnap.data();
+          const hasAuthorizedList = Array.isArray(d.authorizedDeviceIds);
+          const authorizedDevices = hasAuthorizedList
+            ? d.authorizedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+            : undefined;
           const revokedDevices = Array.isArray(d.revokedDeviceIds)
-            ? d.revokedDeviceIds.filter((x): x is string => typeof x === 'string')
+            ? d.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
             : [];
-          const isRevokedOnThisDevice = revokedDevices.includes(currentDeviceId);
+          const isRevokedOnThisDevice =
+            revokedDevices.includes(currentDeviceId) ||
+            (authorizedDevices !== undefined && !authorizedDevices.includes(currentDeviceId));
           return {
             id: docSnap.id,
             clientId: String(d.clientId),
@@ -1284,6 +1291,7 @@ export function subscribeToCloudAccount(
             logoUrl: typeof d.logoUrl === 'string' ? d.logoUrl : undefined,
             status: d.status === 'revoked' || isRevokedOnThisDevice ? 'revoked' : 'authorized',
             globalStatus: d.status === 'revoked' ? 'revoked' : 'authorized',
+            ...(authorizedDevices !== undefined ? { authorizedDeviceIds: authorizedDevices } : {}),
             revokedDeviceIds: revokedDevices,
             scopes: ['openid', 'profile'],
             authorizedAt: typeof d.authorizedAt === 'string' ? d.authorizedAt : undefined,
@@ -1609,18 +1617,31 @@ export async function updateCloudProductStatus(
   try {
     const prodRef = doc(db, 'users', uid, 'products', productId);
     const snap = await getDoc(prodRef);
-    const existingRevoked =
-      snap.exists() && Array.isArray(snap.data().revokedDeviceIds)
-        ? snap.data().revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
-        : [];
+    const data = snap.exists() ? snap.data() : {};
+    const clientId = typeof data.clientId === 'string' ? data.clientId : '';
+    const existingRevoked = Array.isArray(data.revokedDeviceIds)
+      ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+      : [];
+    const existingAuthorized = Array.isArray(data.authorizedDeviceIds)
+      ? data.authorizedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+      : [];
+
     const nextRevoked = status === 'authorized' ? [] : existingRevoked;
+    const nextAuthorized = status === 'revoked' ? [] : existingAuthorized;
 
     await updateDoc(prodRef, {
       status,
+      ...(status === 'revoked' || Array.isArray(data.authorizedDeviceIds)
+        ? { authorizedDeviceIds: nextAuthorized.slice(0, 50) }
+        : {}),
       revokedDeviceIds: nextRevoked.slice(0, 50),
       authorizedAt: new Date().toISOString(),
       updatedAt: serverTimestamp(),
     });
+
+    if (status === 'revoked' && clientId) {
+      await revokeConnectSessionsInFirestore(uid, { clientId });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1640,38 +1661,50 @@ export async function toggleCloudProductDeviceSession(
     const prodRef = doc(db, 'users', uid, 'products', productId);
     const snap = await getDoc(prodRef);
     const data = snap.exists() ? snap.data() : {};
+    const clientId = typeof data.clientId === 'string' ? data.clientId : '';
     const existingStatus = data.status === 'revoked' ? 'revoked' : 'authorized';
     const existingRevoked = Array.isArray(data.revokedDeviceIds)
       ? data.revokedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
       : [];
+    const hasExplicitAuthorized = Array.isArray(data.authorizedDeviceIds);
+    const baseAuthorized = hasExplicitAuthorized
+      ? data.authorizedDeviceIds.filter((x: unknown): x is string => typeof x === 'string')
+      : existingStatus === 'revoked'
+      ? []
+      : allKnownDeviceIds.filter(id => !existingRevoked.includes(id));
 
     let nextStatus: 'authorized' | 'revoked' = existingStatus;
+    let nextAuthorized: string[];
     let nextRevoked: string[];
 
     if (disabled) {
+      nextAuthorized = baseAuthorized.filter((id: string) => id !== cleanDeviceId);
       const withoutTarget = existingRevoked.filter((id: string) => id !== cleanDeviceId);
       nextRevoked = [...withoutTarget.slice(-49), cleanDeviceId];
-      if (
-        allKnownDeviceIds.length > 0 &&
-        allKnownDeviceIds.every(id => nextRevoked.includes(id))
-      ) {
+      if (nextAuthorized.length === 0) {
         nextStatus = 'revoked';
       }
-    } else if (existingStatus === 'revoked') {
-      nextStatus = 'authorized';
-      const others = Array.from(new Set([...existingRevoked, ...allKnownDeviceIds])).filter(
-        id => id !== cleanDeviceId
-      );
-      nextRevoked = others;
     } else {
+      nextStatus = 'authorized';
+      nextAuthorized = Array.from(
+        new Set([...baseAuthorized.filter((id: string) => id !== cleanDeviceId).slice(-49), cleanDeviceId])
+      );
       nextRevoked = existingRevoked.filter((id: string) => id !== cleanDeviceId);
     }
 
     await updateDoc(prodRef, {
       status: nextStatus,
+      authorizedDeviceIds: nextAuthorized.slice(0, 50),
       revokedDeviceIds: nextRevoked.slice(0, 50),
       updatedAt: serverTimestamp(),
     });
+
+    if (disabled && clientId) {
+      await revokeConnectSessionsInFirestore(uid, {
+        clientId,
+        deviceId: cleanDeviceId,
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1706,6 +1739,35 @@ export async function revokeCloudDevice(uid: string, deviceId: string): Promise<
       sessionStatus: 'revoked',
       lastActiveAt: serverTimestamp(),
     });
+
+    await revokeConnectSessionsInFirestore(uid, { deviceId });
+
+    // Rimuove questo dispositivo anche dagli elenchi authorizedDeviceIds dei prodotti collegati
+    const productsSnap = await getDocs(
+      query(collection(db, 'users', uid, 'products'), where('ownerId', '==', uid))
+    ).catch(() => null);
+    if (productsSnap) {
+      for (const pDoc of productsSnap.docs) {
+        const pd = pDoc.data();
+        if (!Array.isArray(pd.authorizedDeviceIds)) continue;
+        if (!pd.authorizedDeviceIds.includes(deviceId)) continue;
+        const nextAuthorized = pd.authorizedDeviceIds.filter(
+          (id: unknown): id is string => typeof id === 'string' && id !== deviceId
+        );
+        const existingRevoked = Array.isArray(pd.revokedDeviceIds)
+          ? pd.revokedDeviceIds.filter((id: unknown): id is string => typeof id === 'string')
+          : [];
+        const nextRevoked = Array.from(
+          new Set([...existingRevoked.filter(id => id !== deviceId).slice(-49), deviceId])
+        );
+        await updateDoc(pDoc.ref, {
+          status: nextAuthorized.length === 0 ? 'revoked' : pd.status === 'revoked' ? 'revoked' : 'authorized',
+          authorizedDeviceIds: nextAuthorized.slice(0, 50),
+          revokedDeviceIds: nextRevoked.slice(0, 50),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

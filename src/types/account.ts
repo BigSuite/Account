@@ -26,6 +26,7 @@ export interface ProductGrant {
   logoUrl?: string;
   status: 'authorized' | 'revoked' | 'pending' | 'not_connected';
   globalStatus?: 'authorized' | 'revoked';
+  authorizedDeviceIds?: string[];
   revokedDeviceIds?: string[];
   scopes: string[]; // e.g. ['openid', 'profile', 'email']
   authorizedAt?: string;
@@ -110,4 +111,12 @@ export interface BigConnectAuthRequest {
   scopes: BigConnectScope[];
   state: string;
   displayMode: 'redirect' | 'popup';
+}
+
+export interface BigConnectLogoutRequest {
+  clientId: string;
+  redirectUri: string;
+  deviceId?: string;
+  sessionId?: string;
+  state: string;
 }

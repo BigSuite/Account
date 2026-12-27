@@ -29,6 +29,7 @@ import {
 import {
   isProductConnectedOnAnyDevice,
   parseBigAuthUrlParams,
+  parseBigLogoutUrlParams,
 } from './services/bigEcosystemService';
 import { isBlindedAuthEmail, maskEmail } from './services/cryptoVault';
 
@@ -36,6 +37,7 @@ import { Header, ThemePreference } from './components/Header';
 import { BigHorizontalWordmark } from './components/BigIllustrations';
 import { ControlCenterDashboard, ActiveTileMorph } from './components/ControlCenterDashboard';
 import { BigAuthorizeScreen } from './components/BigAuthorizeScreen';
+import { BigLogoutScreen } from './components/BigLogoutScreen';
 import { AdminConnectDashboard } from './components/AdminConnectDashboard';
 import { BigUnauthenticatedWelcome } from './components/BigUnauthenticatedWelcome';
 import { DeletionBanner } from './components/DeletionBanner';
@@ -60,6 +62,7 @@ import {
 
 import {
   BigConnectAuthRequest,
+  BigConnectLogoutRequest,
   UserProfile,
   ProductGrant,
   DeviceSession,
@@ -138,9 +141,12 @@ export default function App() {
   const [deletionSchedule, setDeletionSchedule] = useState<DeletionSchedule | null>(null);
   const [isLocked, setIsLocked] = useState<boolean>(false);
 
-  // Richiesta Big Connect esterna (?big_auth=authorize&client_id=...)
+  // Richiesta Big Connect esterna (?big_auth=authorize oppure ?big_auth=logout)
   const [authorizeRequest, setAuthorizeRequest] = useState<BigConnectAuthRequest | null>(() =>
     parseBigAuthUrlParams()
+  );
+  const [logoutRequest, setLogoutRequest] = useState<BigConnectLogoutRequest | null>(() =>
+    parseBigLogoutUrlParams()
   );
 
   // Stati modali principali e fogli Control Center
@@ -459,12 +465,29 @@ export default function App() {
       disabled,
       sessions.map(s => s.id)
     );
+    const baseAuthorized = Array.isArray(targetProduct?.authorizedDeviceIds)
+      ? targetProduct.authorizedDeviceIds
+      : sessions
+          .filter(s => !(targetProduct?.revokedDeviceIds ?? []).includes(s.id))
+          .map(s => s.id);
+    const nextAuthorized = disabled
+      ? baseAuthorized.filter(id => id !== deviceId)
+      : Array.from(new Set([...baseAuthorized, deviceId]));
     const nextRevoked = disabled
       ? Array.from(new Set([...(targetProduct?.revokedDeviceIds ?? []), deviceId]))
       : (targetProduct?.revokedDeviceIds ?? []).filter(id => id !== deviceId);
-    const remainsConnected =
-      sessions.length === 0 ||
-      sessions.some(s => s.sessionStatus === 'active' && !nextRevoked.includes(s.id));
+    const remainsConnected = targetProduct
+      ? isProductConnectedOnAnyDevice(
+          {
+            ...targetProduct,
+            authorizedDeviceIds: nextAuthorized,
+            revokedDeviceIds: nextRevoked,
+            status: nextAuthorized.length === 0 ? 'revoked' : 'authorized',
+            globalStatus: nextAuthorized.length === 0 ? 'revoked' : 'authorized',
+          },
+          sessions
+        )
+      : nextAuthorized.length > 0;
 
     if (!remainsConnected) {
       setManagedProduct(null);
@@ -548,6 +571,13 @@ export default function App() {
     }
   };
 
+  const exitLogoutMode = () => {
+    setLogoutRequest(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('big_auth')) {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+  };
+
   const exitAdminRoute = () => {
     setIsAdminRoute(false);
     if (typeof window !== 'undefined') {
@@ -600,7 +630,26 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      {authorizeRequest ? (
+      {logoutRequest ? (
+        <>
+          <BigLogoutScreen
+            request={logoutRequest}
+            uid={cloudUser?.uid}
+            isCloudAuthenticated={Boolean(cloudUser && authReady)}
+            isCheckingAuth={!authReady}
+            onOpenAuth={openAuthModal}
+            onExitLogoutMode={exitLogoutMode}
+          />
+
+          <BigAuthModal
+            isOpen={isAuthModalOpen}
+            initialMode={authModalMode}
+            onClose={() => setIsAuthModalOpen(false)}
+            onSuccess={msg => showToast(msg)}
+            onRecoveryFlowChange={setIsPasswordRecoveryFlowActive}
+          />
+        </>
+      ) : authorizeRequest ? (
         <>
           <BigAuthorizeScreen
             request={authorizeRequest}

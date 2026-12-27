@@ -8,7 +8,10 @@ import {
   PasskeyCredential,
   SecurityQuestion,
 } from '../types/account';
-import { isProductConnectedOnAnyDevice } from '../services/bigEcosystemService';
+import {
+  getActiveAuthorizedDevicesForProduct,
+  isProductConnectedOnAnyDevice,
+} from '../services/bigEcosystemService';
 import {
   SecurityShieldIllust,
   PasswordPencilIllust,
@@ -264,7 +267,10 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
             ) : (
               <div className="mt-2 grid grid-cols-1 lg:grid-cols-3 gap-2 lg:gap-3">
                 {connectedProducts.map(product => {
-                  const isAuthorized = product.status === 'authorized';
+                  const activeDeviceCount = getActiveAuthorizedDevicesForProduct(
+                    product,
+                    sessions
+                  ).length;
                   const morphId = `morph-product-${product.id}` as const;
                   return (
                     <motion.div
@@ -294,10 +300,10 @@ export const ControlCenterDashboard: React.FC<ControlCenterDashboardProps> = ({
                             {product.name}
                           </p>
                           <p className="text-[12.5px] text-slate-600 dark:text-[#A8B3C5] leading-snug mt-0.5">
-                            {!isAuthorized
-                              ? 'Disabilitato su questo dispositivo'
-                              : (product.revokedDeviceIds?.length ?? 0) > 0
-                              ? `Attivo · ${product.revokedDeviceIds!.length} dis. disab.`
+                            {activeDeviceCount === 1
+                              ? 'Attivo su 1 dispositivo'
+                              : activeDeviceCount > 1
+                              ? `Attivo su ${activeDeviceCount} dispositivi`
                               : 'Accesso autorizzato'}
                           </p>
                         </div>
